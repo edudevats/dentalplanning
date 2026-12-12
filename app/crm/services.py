@@ -1,9 +1,10 @@
 """Capa de servicios del CRM: TODAS las escrituras pasan por aquí (patrón inventario)."""
+import calendar
 from datetime import date, timedelta
 from app.extensions import db
 from app.auth.models import Tenant
 from app.crm.models import (
-    ESTATUS_CRM, SEGUIMIENTO_TIPOS,
+    ESTATUS_CRM, SEGUIMIENTO_TIPOS, SEGUIMIENTO_MOTIVOS, SEGUIMIENTO_RESULTADOS,
     Paciente, PacienteVisita, PacienteSeguimiento, PacienteEvento, CrmConfig,
 )
 
@@ -23,7 +24,41 @@ class CrmForbidden(CrmError):
 CAMPOS_PACIENTE = (
     "nombre", "telefono", "whatsapp", "email", "fecha_nacimiento",
     "especialista_id", "es_problematico", "notas_generales",
+    # Perfil y preferencias de contacto
+    "genero", "colonia", "canal_preferido", "horario_preferido", "acepta_marketing",
+    # Seguimiento y retorno
+    "motivo_consulta", "prioridad", "intervalo_recall_meses", "proximo_recall",
+    "motivo_baja",
+    # Origen (marketing)
+    "estrategia_id", "origen_detalle", "referido_por_id", "fecha_primer_contacto",
 )
+
+
+def sumar_meses(d, meses):
+    """d + meses calendario; el día se recorta al último del mes (31-ene + 1 = 28/29-feb)."""
+    m = d.month - 1 + meses
+    anio, mes = d.year + m // 12, m % 12 + 1
+    return date(anio, mes, min(d.day, calendar.monthrange(anio, mes)[1]))
+
+
+def recall_de(p, ultima_visita):
+    """Fecha en que el paciente debería volver, o None.
+
+    La fecha manual manda mientras sea posterior a la última visita: una vez
+    que el paciente vino, se vuelve a contar el intervalo desde esa visita.
+    """
+    manual = p.proximo_recall
+    if manual and (ultima_visita is None or manual > ultima_visita):
+        return manual
+    if p.intervalo_recall_meses and ultima_visita:
+        return sumar_meses(ultima_visita, p.intervalo_recall_meses)
+    return None
+
+
+def recall_vencido(p, recall, hoy=None):
+    """Solo cuenta para pacientes en tratamiento o dados de alta (no prospectos ni bajas)."""
+    hoy = hoy or date.today()
+    return bool(recall and recall <= hoy and p.estatus_crm in ("activo", "alta"))
 
 
 def _paciente(tenant_id, paciente_id, incluir_eliminados=False):
@@ -43,6 +78,46 @@ def _validar_especialista(tenant_id, especialista_id):
     ok = Especialista.query.filter_by(id=especialista_id, tenant_id=tenant_id).first()
     if not ok:
         raise CrmError("Especialista no encontrado")
+
+
+def _validar_estrategia(tenant_id, estrategia_id):
+    if estrategia_id is None:
+        return
+    from app.ajustes.models import EstrategiaMarketing
+    ok = EstrategiaMarketing.query.filter_by(id=estrategia_id, tenant_id=tenant_id).first()
+    if not ok:
+        raise CrmError("Estrategia de marketing no encontrada")
+
+
+def _validar_referido(tenant_id, referido_por_id, paciente_id=None):
+    if referido_por_id is None:
+        return
+    if paciente_id is not None and referido_por_id == paciente_id:
+        raise CrmError("Un paciente no puede referirse a sí mismo")
+    ok = Paciente.query.filter_by(
+        id=referido_por_id, tenant_id=tenant_id, eliminado=False
+    ).first()
+    if not ok:
+        raise CrmError("El paciente que refirió no existe")
+
+
+def _validar_relaciones(tenant_id, data, paciente=None):
+    """Valida las FKs que llegan en `data`.
+
+    Al editar, estrategia y referido solo se validan si cambian: si el que
+    refirió se borró después (borrado lógico), el paciente debe poder seguir
+    guardándose sin tener que soltar ese dato.
+    """
+    def cambia(campo):
+        return campo in data and (paciente is None or data.get(campo) != getattr(paciente, campo))
+
+    if "especialista_id" in data:
+        _validar_especialista(tenant_id, data.get("especialista_id"))
+    if cambia("estrategia_id"):
+        _validar_estrategia(tenant_id, data.get("estrategia_id"))
+    if cambia("referido_por_id"):
+        _validar_referido(tenant_id, data.get("referido_por_id"),
+                          paciente.id if paciente else None)
 
 
 def get_config(tenant_id):
@@ -71,7 +146,7 @@ def crear_paciente(tenant_id, data, usuario_id=None, usuario=None):
     estatus = data.get("estatus_crm") or "prospecto"
     if estatus not in ESTATUS_CRM:
         raise CrmError("Estatus inválido")
-    _validar_especialista(tenant_id, data.get("especialista_id"))
+    _validar_relaciones(tenant_id, data)
     cambio = data.get("expediente_cambio")
     # get_config puede hacer commit al crear la fila: se pide antes de agregar al paciente.
     cfg = get_config(tenant_id) if cambio else None
@@ -79,6 +154,9 @@ def crear_paciente(tenant_id, data, usuario_id=None, usuario=None):
         tenant_id=tenant_id, nombre=nombre, estatus_crm=estatus,
         **{k: data.get(k) for k in CAMPOS_PACIENTE if k != "nombre" and k in data},
     )
+    # El primer contacto es hoy salvo que lo capturen (p. ej. un lead de hace días).
+    if not p.fecha_primer_contacto:
+        p.fecha_primer_contacto = date.today()
     db.session.add(p)
     if cambio:
         from app.crm import expediente  # import diferido: expediente importa este módulo
@@ -99,8 +177,7 @@ def actualizar_paciente(tenant_id, paciente_id, data, usuario_id=None, usuario=N
     cfg = get_config(tenant_id) if cambio else None
     if "nombre" in data and not (data.get("nombre") or "").strip():
         raise CrmError("El nombre del paciente es obligatorio")
-    if "especialista_id" in data:
-        _validar_especialista(tenant_id, data.get("especialista_id"))
+    _validar_relaciones(tenant_id, data, paciente=p)
     nuevo_estatus = data.get("estatus_crm")
     if nuevo_estatus and nuevo_estatus != p.estatus_crm:
         _registrar_cambio_estatus(p, nuevo_estatus, usuario_id)
@@ -153,12 +230,15 @@ def agregar_visita(tenant_id, paciente_id, fecha, motivo=None, ingreso_id=None, 
     return v
 
 
-def agregar_seguimiento(tenant_id, paciente_id, tipo, fecha_programada, notas=None, usuario_id=None):
+def agregar_seguimiento(tenant_id, paciente_id, tipo, fecha_programada, notas=None,
+                        usuario_id=None, motivo=None):
     if tipo not in SEGUIMIENTO_TIPOS:
         raise CrmError("Tipo de seguimiento inválido")
+    if motivo is not None and motivo not in SEGUIMIENTO_MOTIVOS:
+        raise CrmError("Motivo de seguimiento inválido")
     p = _paciente(tenant_id, paciente_id)
     s = PacienteSeguimiento(
-        tenant_id=tenant_id, paciente_id=p.id, tipo=tipo,
+        tenant_id=tenant_id, paciente_id=p.id, tipo=tipo, motivo=motivo,
         fecha_programada=fecha_programada, notas=notas, created_by=usuario_id,
     )
     db.session.add(s)
@@ -166,14 +246,24 @@ def agregar_seguimiento(tenant_id, paciente_id, tipo, fecha_programada, notas=No
     return s
 
 
-def completar_seguimiento(tenant_id, seguimiento_id):
+def completar_seguimiento(tenant_id, seguimiento_id, resultado=None, notas=None):
+    """Cierra el seguimiento con su resultado; las notas se suman a las que ya tenía."""
+    if resultado is not None and resultado not in SEGUIMIENTO_RESULTADOS:
+        raise CrmError("Resultado de seguimiento inválido")
     s = PacienteSeguimiento.query.filter_by(
         id=seguimiento_id, tenant_id=tenant_id
     ).first()
     if not s:
         raise CrmNotFound("Seguimiento no encontrado")
-    s.completado = True
-    s.fecha_completado = date.today()
+    if not s.completado:
+        s.completado = True
+        s.fecha_completado = date.today()
+    # Completar de nuevo sin resultado (clientes viejos) no borra el que ya tenía.
+    if resultado is not None:
+        s.resultado = resultado
+    notas = (notas or "").strip()
+    if notas:
+        s.notas = f"{s.notas}\n{notas}" if s.notas else notas
     db.session.commit()
     return s
 
@@ -286,7 +376,16 @@ def eliminar_visita_ingreso(tenant_id, ingreso_id):
 
 # ── Importación CSV / XLSX ──
 
-CAMPOS_IMPORT = ("nombre", "telefono", "whatsapp", "email", "estatus")
+CAMPOS_IMPORT = ("nombre", "telefono", "whatsapp", "email", "estatus", "origen")
+
+
+def _estrategias_por_nombre(tenant_id):
+    """{nombre en minúsculas: id} de las estrategias de marketing del tenant."""
+    from app.ajustes.models import EstrategiaMarketing
+    return {
+        (e.nombre or "").strip().lower(): e.id
+        for e in EstrategiaMarketing.query.filter_by(tenant_id=tenant_id)
+    }
 
 
 def _celda_a_texto(c):
@@ -352,6 +451,7 @@ def preview_importacion(tenant_id, filas):
 
     vistos_tel = set()
     vistos_nombre = set()
+    estrategias = _estrategias_por_nombre(tenant_id)
 
     resultado = []
     for fila in filas:
@@ -376,6 +476,9 @@ def preview_importacion(tenant_id, filas):
         estatus = (fila.get("estatus") or "").strip().lower()
         if estatus and estatus not in ESTATUS_CRM:
             advertencias.append(f"Estatus '{estatus}' desconocido; se usará 'prospecto'")
+        origen = (fila.get("origen") or "").strip()
+        if origen and origen.lower() not in estrategias:
+            advertencias.append(f"Origen '{origen}' no es una estrategia de marketing; se dejará vacío")
         resultado.append({**fila, "advertencias": advertencias, "valida": valida})
 
     return {
@@ -389,12 +492,15 @@ def importar_pacientes(tenant_id, filas, usuario_id=None):
     if not isinstance(filas, list) or not all(isinstance(f, dict) for f in filas):
         raise CrmError("Formato de filas inválido")
     creados = 0
+    estrategias = _estrategias_por_nombre(tenant_id)
     for fila in filas:
         nombre = (fila.get("nombre") or "").strip()
         if not nombre:
             continue
         estatus = (fila.get("estatus") or "").strip().lower()
+        origen = (fila.get("origen") or "").strip().lower()
         db.session.add(Paciente(
+            estrategia_id=estrategias.get(origen),
             tenant_id=tenant_id,
             nombre=nombre,
             telefono=(fila.get("telefono") or "") or None,
@@ -462,6 +568,12 @@ def vincular_paciente_edr(tenant_id, nombre, usuario_id=None):
         Ingreso.paciente_id.is_(None),
         func.trim(Ingreso.paciente) == nombre,
     ).all()
+    # Paciente histórico: llegó cuando hizo su primer pago, no el día que se vinculó.
+    # Si no, el reporte de marketing lo contaría como captado hoy.
+    primer_pago = min((i.fecha for i in ingresos if i.fecha), default=None)
+    if primer_pago and (paciente.fecha_primer_contacto is None
+                        or primer_pago < paciente.fecha_primer_contacto):
+        paciente.fecha_primer_contacto = primer_pago
 
     con_visita = {
         v.ingreso_id for v in PacienteVisita.query.filter(

@@ -16,6 +16,8 @@ const Kanban = (() => {
       if (q) params.set('q', q);
       const doc = document.getElementById('kb-doctor').value;
       if (doc) params.set('especialista_id', doc);
+      const origen = document.getElementById('kb-origen').value;
+      if (origen) params.set('estrategia_id', origen);
       if (document.getElementById('kb-solo-inactivos').checked) params.set('inactivos', 'true');
       const data = await API.get('/crm/pacientes?' + params.toString());
       pacientes = data.pacientes;
@@ -31,6 +33,7 @@ const Kanban = (() => {
       const r = await API.get('/crm/resumen');
       const items = [
         ['Inactivos', r.inactivos, 'alert-triangle'],
+        ['Recall pendiente', r.recall_pendientes, 'repeat'],
         ['Seguimientos hoy', r.seguimientos_hoy, 'calendar-check'],
         ['Vencidos', r.seguimientos_vencidos, 'bell-ring'],
         ['Pacientes', Object.values(r.por_estatus).reduce((a, b) => a + b, 0), 'users'],
@@ -58,6 +61,8 @@ const Kanban = (() => {
     if (p.es_problematico) badges.push(badge('PROBLEMÁTICO', 'bg-red-100 text-red-700'));
     if (p.siguiente_seguimiento && p.siguiente_seguimiento < new Date().toISOString().slice(0, 10))
       badges.push(badge('SEG. VENCIDO', 'bg-orange-100 text-orange-700'));
+    if (p.recall_vencido) badges.push(badge('RECALL', 'bg-sky-100 text-sky-700'));
+    if (p.prioridad === 'alta') badges.push(badge('PRIORIDAD ALTA', 'bg-rose-100 text-rose-700'));
     return `
       <div draggable="true" data-id="${id}" onclick="abrirFicha(${id})"
            class="kb-card bg-surface rounded-lg border border-border p-3 shadow-sm cursor-pointer hover:shadow-md space-y-1.5">
@@ -70,6 +75,7 @@ const Kanban = (() => {
           ${p.especialista_nombre ? '👨‍⚕️ ' + esc(p.especialista_nombre) + ' · ' : ''}
           Última visita: ${esc(p.ultima_visita) || '—'}
         </p>
+        ${p.estrategia_nombre ? `<p class="text-[11px] text-text-muted font-body">📣 ${esc(p.estrategia_nombre)}</p>` : ''}
       </div>`;
   }
 
@@ -134,6 +140,15 @@ const Kanban = (() => {
     } catch { /* sin doctores no bloquea el tablero */ }
   }
 
+  async function cargarOrigenes() {
+    const sel = document.getElementById('kb-origen');
+    (await estrategiasCrm()).forEach(e => {
+      const o = document.createElement('option');
+      o.value = e.id; o.textContent = e.nombre;
+      sel.appendChild(o);
+    });
+  }
+
   function nuevoPaciente() {
     // La ficha (Task 10) implementa el modal en modo creación.
     if (typeof abrirFichaNueva === 'function') abrirFichaNueva();
@@ -147,8 +162,10 @@ const Kanban = (() => {
       debounce = setTimeout(cargar, 300);
     });
     document.getElementById('kb-doctor').addEventListener('change', cargar);
+    document.getElementById('kb-origen').addEventListener('change', cargar);
     document.getElementById('kb-solo-inactivos').addEventListener('change', cargar);
     cargarDoctores();
+    cargarOrigenes();
     cargar();
     // /crm?ficha=<id> abre la ficha del paciente (p. ej. desde el odontograma).
     const fichaId = Number(new URLSearchParams(location.search).get('ficha'));

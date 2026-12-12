@@ -257,6 +257,11 @@ def crm_pendientes():
     return render_template("crm/pendientes.html", crm_screen="pendientes")
 
 
+@frontend_bp.route("/crm/marketing")
+def crm_marketing():
+    return render_template("crm/marketing.html", crm_screen="marketing")
+
+
 @frontend_bp.route("/crm/importar")
 def crm_importar():
     return render_template("crm/importar.html", crm_screen="importar")

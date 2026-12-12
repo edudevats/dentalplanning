@@ -214,6 +214,12 @@ def resolver_recurso(blueprint, path):
     return None
 
 
+# POST que en realidad solo LEEN (generan un archivo a partir de lo que el
+# usuario ya ve). Para el chequeo de nivel cuentan como lectura: basta `ver`.
+# Allowlist explícita y mínima: no agregar rutas que escriban datos.
+RUTAS_POST_LECTURA = frozenset({("POST", "/api/v1/reportes/pdf")})
+
+
 def autorizar_por_recurso(permisos_por_recurso, blueprint, method, path,
                           recursos_validos=None):
     """True si la ruta cae en un recurso otorgado con nivel suficiente.
@@ -232,7 +238,8 @@ def autorizar_por_recurso(permisos_por_recurso, blueprint, method, path,
     nivel = (permisos_por_recurso or {}).get(recurso)
     if nivel not in NIVELES:
         return False
-    if method not in ("GET", "HEAD") and nivel != NIVEL_EDITAR:
+    es_lectura = method in ("GET", "HEAD") or (method, path) in RUTAS_POST_LECTURA
+    if not es_lectura and nivel != NIVEL_EDITAR:
         return False
     return True
 

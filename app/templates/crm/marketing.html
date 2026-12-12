@@ -1,0 +1,114 @@
+{% extends "crm/_layout.html" %}
+{% block title %}Marketing — CRM de Pacientes{% endblock %}
+{% block cs_content %}
+<div id="mk-root" class="space-y-6">
+  <div class="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-4">
+    <div>
+      <h1 class="text-2xl font-bold font-heading text-text-primary">Estrategia de marketing</h1>
+      <p id="mk-periodo-texto" class="mt-1 text-sm text-text-muted font-body">De dónde llegan tus pacientes y cuánto rinde cada estrategia.</p>
+    </div>
+    <form id="mk-periodo" class="flex flex-wrap items-end gap-3" onsubmit="event.preventDefault(); Marketing.cargar();">
+      <div>
+        <label for="mk-desde" class="block text-xs font-medium text-text-secondary mb-1 font-body">Desde</label>
+        <input id="mk-desde" type="month" required
+               class="rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface min-h-[40px]" />
+      </div>
+      <div>
+        <label for="mk-hasta" class="block text-xs font-medium text-text-secondary mb-1 font-body">Hasta</label>
+        <input id="mk-hasta" type="month" required
+               class="rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface min-h-[40px]" />
+      </div>
+      <button type="submit"
+              class="inline-flex items-center gap-2 rounded-lg bg-primary-500 hover:bg-primary-600 text-white px-4 py-2 text-sm font-medium cursor-pointer min-h-[40px]">
+        <i data-lucide="refresh-cw" class="h-4 w-4"></i> Aplicar
+      </button>
+    </form>
+  </div>
+
+  <!-- KPIs -->
+  <div>
+    <div id="mk-kpis" class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-4" aria-live="polite"></div>
+    <p id="mk-sin-origen" class="hidden mt-2 text-xs text-text-muted font-body"></p>
+  </div>
+
+  <!-- Recomendaciones -->
+  <section class="bg-surface rounded-xl border border-border shadow-sm" aria-labelledby="mk-rec-titulo">
+    <div class="px-5 py-3 border-b border-border flex items-center gap-2">
+      <i data-lucide="lightbulb" class="h-4 w-4 text-primary-600"></i>
+      <h2 id="mk-rec-titulo" class="text-sm font-semibold font-heading text-text-primary">Recomendaciones</h2>
+    </div>
+    <ul id="mk-recomendaciones" class="p-4 space-y-2"></ul>
+  </section>
+
+  <!-- Gráfica + tabla por estrategia -->
+  <section class="bg-surface rounded-xl border border-border shadow-sm" aria-labelledby="mk-est-titulo">
+    <div class="px-5 py-3 border-b border-border">
+      <h2 id="mk-est-titulo" class="text-sm font-semibold font-heading text-text-primary">Resultados por estrategia</h2>
+      <p class="mt-0.5 text-xs text-text-muted font-body">Pacientes captados en el periodo según su primer contacto, y cuántos ya vinieron a consulta.</p>
+    </div>
+    <div class="p-4">
+      <div id="mk-grafica-caja" class="relative w-full" style="height: 240px;">
+        <canvas id="mk-grafica" role="img" aria-label="Pacientes nuevos y convertidos por estrategia"></canvas>
+      </div>
+      <p id="mk-grafica-vacia" class="hidden text-sm text-text-muted font-body py-6 text-center">Sin pacientes captados en este periodo.</p>
+    </div>
+    <div class="overflow-x-auto border-t border-border">
+      <table id="mk-tabla" class="w-full text-sm font-body">
+        <thead id="mk-tabla-head" class="bg-surface-hover text-text-secondary text-xs uppercase tracking-wide"></thead>
+        <tbody id="mk-tabla-body" class="divide-y divide-border"></tbody>
+        <tfoot id="mk-tabla-foot" class="border-t-2 border-border font-semibold"></tfoot>
+      </table>
+    </div>
+  </section>
+
+  <!-- Inversión mensual (solo si se ven montos) -->
+  <section id="mk-inversiones-card" class="hidden bg-surface rounded-xl border border-border shadow-sm" aria-labelledby="mk-inv-titulo">
+    <div class="px-5 py-3 border-b border-border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div>
+        <h2 id="mk-inv-titulo" class="text-sm font-semibold font-heading text-text-primary">Inversión mensual</h2>
+        <p class="mt-0.5 text-xs text-text-muted font-body">Registrar cuánto gastas en cada estrategia cada mes es lo que permite calcular el costo por paciente y el ROI.</p>
+      </div>
+      <button id="mk-btn-inversion" type="button" onclick="Marketing.registrarInversion()"
+              class="hidden inline-flex items-center justify-center gap-2 rounded-lg bg-primary-500 hover:bg-primary-600 text-white px-4 py-2 text-sm font-medium cursor-pointer min-h-[40px] shrink-0">
+        <i data-lucide="plus" class="h-4 w-4"></i> Registrar inversión
+      </button>
+    </div>
+    <p id="mk-sin-estrategias" class="hidden mx-4 mt-4 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 px-3 py-2 text-sm font-body">
+      Aún no tienes estrategias de marketing. Créalas en <a href="/ajustes" class="font-semibold underline">Configuración</a> para poder registrar su inversión.
+    </p>
+    <div id="mk-inversiones" class="p-4"></div>
+  </section>
+
+  <!-- Referidores, motivos de baja, seguimientos -->
+  <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+    <section class="bg-surface rounded-xl border border-border shadow-sm" aria-labelledby="mk-ref-titulo">
+      <div class="px-5 py-3 border-b border-border flex items-center gap-2">
+        <i data-lucide="users" class="h-4 w-4 text-primary-600"></i>
+        <h2 id="mk-ref-titulo" class="text-sm font-semibold font-heading text-text-primary">Pacientes que más refieren</h2>
+      </div>
+      <div id="mk-referidores" class="p-4"></div>
+    </section>
+    <section class="bg-surface rounded-xl border border-border shadow-sm" aria-labelledby="mk-baja-titulo">
+      <div class="px-5 py-3 border-b border-border flex items-center gap-2">
+        <i data-lucide="user-minus" class="h-4 w-4 text-primary-600"></i>
+        <div>
+          <h2 id="mk-baja-titulo" class="text-sm font-semibold font-heading text-text-primary">¿Por qué se pierden pacientes?</h2>
+          <p class="text-[11px] text-text-muted font-body">Todos los pacientes en baja, sin importar el periodo.</p>
+        </div>
+      </div>
+      <div id="mk-motivos" class="p-4"></div>
+    </section>
+    <section class="bg-surface rounded-xl border border-border shadow-sm md:col-span-2 xl:col-span-1" aria-labelledby="mk-seg-titulo">
+      <div class="px-5 py-3 border-b border-border flex items-center gap-2">
+        <i data-lucide="phone-call" class="h-4 w-4 text-primary-600"></i>
+        <h2 id="mk-seg-titulo" class="text-sm font-semibold font-heading text-text-primary">Efectividad de seguimientos</h2>
+      </div>
+      <div id="mk-seguimientos" class="p-4"></div>
+    </section>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/crm/marketing.js') }}"></script>
+{% endblock %}

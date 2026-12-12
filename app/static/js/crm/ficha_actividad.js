@@ -14,10 +14,14 @@ const FichaActividad = (() => {
   const SUBTIPOS = [
     { clave: 'llamada',  etiqueta: 'Llamada' },
     { clave: 'whatsapp', etiqueta: 'WhatsApp' },
+    { clave: 'email',    etiqueta: 'Email' },
+    { clave: 'sms',      etiqueta: 'SMS' },
     { clave: 'otro',     etiqueta: 'Otro' },
   ];
-  const ETIQUETA_SUBTIPO = { llamada: 'Llamada', whatsapp: 'WhatsApp', otro: 'Otro' };
-  const ICONO_SUBTIPO = { llamada: 'phone', whatsapp: 'message-circle', otro: 'bell' };
+  const ETIQUETA_SUBTIPO = { llamada: 'Llamada', whatsapp: 'WhatsApp', email: 'Email', sms: 'SMS', otro: 'Otro' };
+  const ICONO_SUBTIPO = {
+    llamada: 'phone', whatsapp: 'message-circle', email: 'mail', sms: 'message-square', otro: 'bell',
+  };
   const ICONOS = {
     visita: 'calendar-check', nota: 'sticky-note', cambio_estatus: 'shuffle', expediente: 'folder',
   };
@@ -208,11 +212,19 @@ const FichaActividad = (() => {
       : `<p class="inline-flex items-center gap-1.5 rounded-full bg-accent-50 text-accent-700 px-2.5 py-0.5 text-xs font-medium">
            <i data-lucide="check-circle" class="h-3.5 w-3.5"></i>
            Completado${t.fecha_completado ? ` el ${esc(formatDate(t.fecha_completado))}` : ''}</p>`;
+    const resultado = t.resultado
+      ? `<p class="mt-2 text-xs font-body text-text-secondary">Resultado:
+           <span class="font-semibold text-text-primary">${esc(CRM_ETIQUETAS.resultado[t.resultado] || t.resultado)}</span></p>`
+      : '';
     return `
       ${encabezadoDetalle(t, tituloTxt)}
-      ${lineaMeta([`Programado para ${formatDate(t.fecha)}`, t.autor ? `por ${t.autor}` : null])}
+      ${lineaMeta([
+        `Programado para ${formatDate(t.fecha)}`,
+        t.motivo_seguimiento ? CRM_ETIQUETAS.motivoSeguimiento[t.motivo_seguimiento] : null,
+        t.autor ? `por ${t.autor}` : null,
+      ])}
       <p class="my-3 text-sm text-text-primary whitespace-pre-wrap break-words">${t.notas ? esc(t.notas) : '<span class="text-text-muted">Sin notas.</span>'}</p>
-      ${estado}`;
+      ${estado}${resultado}`;
   }
 
   function detalleSimple(t, tituloTxt) {

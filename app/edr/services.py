@@ -139,6 +139,26 @@ def _tipo_servicio(tenant_id, tratamiento_id):
     return (tr.tipo_servicio if tr and tr.tipo_servicio else "clinico")
 
 
+def _paciente_de_linea(comun, linea, con_crm):
+    """El paciente de una línea: el suyo si lo trae, si no el de la visita.
+
+    Devuelve `{"paciente", "paciente_id", "clave"}`. La clave agrupa las líneas
+    de una misma persona: el id del CRM si lo hay, si no el nombre normalizado.
+
+    Una línea con nombre propio NO hereda el `paciente_id` de la visita: otro
+    nombre es otra persona, y colgarle el expediente del titular mandaría el
+    tratamiento del hijo al historial de la mamá.
+    """
+    nombre = (linea.get("paciente") or "").strip()
+    if nombre:
+        pid = linea.get("paciente_id") if con_crm else None
+    else:
+        nombre = comun.get("paciente")
+        pid = comun.get("paciente_id")
+    clave = ("id", pid) if pid else ("nombre", (nombre or "").strip().lower())
+    return {"paciente": nombre, "paciente_id": pid or None, "clave": clave}
+
+
 def crear_ingresos_visita(tenant_id, usuario, comun, lineas, ticket_folio=None):
     """Da de alta la visita completa: un ingreso por tratamiento.
 
@@ -194,12 +214,28 @@ def crear_ingresos_visita(tenant_id, usuario, comun, lineas, ticket_folio=None):
     )
 
     # Sin módulo CRM no se acepta paciente_id (evita FKs cross-tenant sin validar)
-    if comun.get("paciente_id") and not crm_activo(tenant_id):
+    con_crm = crm_activo(tenant_id)
+    if comun.get("paciente_id") and not con_crm:
         comun["paciente_id"] = None
 
-    # Sólo la visita de VARIOS tratamientos necesita token. Con uno solo la fila
-    # queda igual que todo el histórico, sin nada que la distinga.
-    visita_uid = secrets.token_hex(16) if len(lineas) > 1 else None
+    pacientes = [_paciente_de_linea(comun, l, con_crm) for l in lineas]
+
+    # Un `visita_uid` por PACIENTE, no por cobro: la visita del CRM, el
+    # historial y el detalle agrupan por esa llave, y si los tres hijos de una
+    # familia la compartieran, cada uno vería en su expediente los
+    # tratamientos de sus hermanos. Lo que une el cobro de la familia es el
+    # ticket (más abajo), no esta llave. Sólo el grupo de VARIOS tratamientos
+    # necesita token: con uno solo la fila queda igual que todo el histórico.
+    por_paciente = {}
+    for p in pacientes:
+        por_paciente[p["clave"]] = por_paciente.get(p["clave"], 0) + 1
+    uids = {
+        clave: secrets.token_hex(16) if n > 1 else None
+        for clave, n in por_paciente.items()
+    }
+    # Lo que devuelve la función: el de la visita cuando todo es de un solo
+    # paciente (el caso de siempre); con varios no hay uno que la represente.
+    visita_uid = next(iter(uids.values())) if len(uids) == 1 else None
 
     # El cupón se resuelve ANTES de repartir la comisión bancaria: esa comisión
     # se prorratea sobre lo que el paciente realmente paga, no sobre el precio
@@ -215,13 +251,15 @@ def crear_ingresos_visita(tenant_id, usuario, comun, lineas, ticket_folio=None):
 
     ingresos = []
     esp_visita = comun.get("especialista_id")
-    for (cupon_id, _, descuento_monto), linea, monto, com_ban in zip(
-        canjes, lineas, montos, comisiones
+    for (cupon_id, _, descuento_monto), linea, monto, com_ban, pac in zip(
+        canjes, lineas, montos, comisiones, pacientes
     ):
         datos = {k: comun[k] for k in CAMPOS_COMUNES if k in comun}
+        datos["paciente"] = pac["paciente"]
+        datos["paciente_id"] = pac["paciente_id"]
         ingreso = Ingreso(
             tenant_id=tenant_id,
-            visita_uid=visita_uid,
+            visita_uid=uids[pac["clave"]],
             tipo_servicio=_tipo_servicio(tenant_id, linea.get("tratamiento_id")),
             tratamiento_id=linea.get("tratamiento_id"),
             nombre_tratamiento=linea.get("nombre_tratamiento"),
@@ -240,10 +278,16 @@ def crear_ingresos_visita(tenant_id, usuario, comun, lineas, ticket_folio=None):
         ingresos.append(ingreso)
     db.session.flush()
 
-    # Una sola visita para el grupo: `sincronizar_visita_ingreso` ya resuelve
-    # los hermanos, así que basta llamarla una vez.
-    if crm_activo(tenant_id) and comun.get("paciente_id"):
-        sincronizar_visita_ingreso(ingresos[0])
+    # Una visita por paciente: `sincronizar_visita_ingreso` ya resuelve los
+    # hermanos (los del mismo `visita_uid`), así que basta llamarla una vez con
+    # el primer renglón de cada paciente. También es la que rechaza un
+    # paciente_id de otro consultorio.
+    if con_crm:
+        vistos = set()
+        for ingreso, pac in zip(ingresos, pacientes):
+            if pac["paciente_id"] and pac["clave"] not in vistos:
+                vistos.add(pac["clave"])
+                sincronizar_visita_ingreso(ingreso)
 
     # Todo cobro sale con folio, se facture o no: es el número con el que el
     # paciente reclama. `factura` sólo decide si además se timbra.

@@ -56,6 +56,11 @@ class LineaVisitaSchema(Schema):
     especialista_id = fields.Int(allow_none=True, load_default=None)
     # Ver IngresoSchema.cupon_codigo: con cupón, `monto` es el precio de lista.
     cupon_codigo = fields.Str(allow_none=True, load_default=None)
+    # El paciente de ESTA línea. Vacío = el de la visita: una familia paga
+    # junta, pero cada tratamiento es de quien lo recibió, y a SU expediente
+    # del CRM es a donde tiene que llegar.
+    paciente = fields.Str(allow_none=True, load_default=None)
+    paciente_id = fields.Int(allow_none=True, load_default=None)
 
 
 class VisitaSchema(Schema):

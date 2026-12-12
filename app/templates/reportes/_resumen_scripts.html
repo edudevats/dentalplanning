@@ -6,6 +6,12 @@ const DIST_LABELS = { sueldo:'Sueldo', bonos:'Bonos', mcmp:'MCMP', fondo_emergen
 const MONTH_NAMES = ['','Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
 const now = new Date();
 
+// Pestaña visible (la usa el botón "Descargar PDF")
+let currentTab = 'mensual';
+
+// Lo último que calculó cada pestaña; el PDF se arma con esto, sin pedir nada otra vez
+let mUltimo = null, tUltimo = null, raUltimo = null;
+
 // Mensual state
 let mSelMonth = String(now.getMonth() + 1), mSelYear = String(now.getFullYear());
 let mLineChart = null, mPieChart = null;
@@ -40,6 +46,7 @@ document.getElementById('ra-sel-year').addEventListener('change', e => { raSelYe
 
 // ── Tab switch ──
 function switchTab(tab) {
+  currentTab = tab;
   ['mensual', 'trimestral', 'comparativa', 'anual', 'reporteanual'].forEach(t => {
     document.getElementById('panel-' + t).classList.toggle('hidden', t !== tab);
     const btn = document.getElementById('tab-' + t);
@@ -54,24 +61,29 @@ function switchTab(tab) {
   else if (tab === 'reporteanual') loadReporteAnual();
 }
 
-// ── Shared: render distribution section ──
-function renderDistribucion(netoId, netoCardId, chartCardId, canvasId, tblId, data, prevChart, setChart) {
-  const ingNeto = data.ingreso_neto || 0;
-  document.getElementById(netoId).textContent = fmt(ingNeto);
-  document.getElementById(netoCardId).classList.toggle('hidden', ingNeto === 0);
-
+// ── Shared: categorías de la distribución (pantalla y PDF) ──
+function distCategorias(data) {
   const dist = data.distribucion || {};
   const pcts = data.porcentajes || {};
   const pctMap = {
     sueldo: pcts.pct_sueldo, bonos: pcts.pct_bonos, mcmp: pcts.pct_mcmp,
     fondo_emergencia: pcts.pct_fondo_emergencia, marketing: pcts.pct_marketing,
   };
-  const cats = Object.keys(dist).map((k, i) => ({
+  return Object.keys(dist).map((k, i) => ({
     name: DIST_LABELS[k] || k,
     value: dist[k] || 0,
     pct: pctMap[k] || 0,
     color: DIST_COLORS[i % DIST_COLORS.length],
   }));
+}
+
+// ── Shared: render distribution section ──
+function renderDistribucion(netoId, netoCardId, chartCardId, canvasId, tblId, data, prevChart, setChart) {
+  const ingNeto = data.ingreso_neto || 0;
+  document.getElementById(netoId).textContent = fmt(ingNeto);
+  document.getElementById(netoCardId).classList.toggle('hidden', ingNeto === 0);
+
+  const cats = distCategorias(data);
 
   const chartCard = document.getElementById(chartCardId);
   if (cats.length && ingNeto > 0) {
@@ -299,6 +311,9 @@ async function loadMensual() {
     // Distribution
     renderDistribucion('m-dist-neto', 'm-dist-neto-card', 'm-dist-chart-card', 'm-pie-chart', 'm-dist-tbl',
       dist, mPieChart, c => { mPieChart = c; });
+
+    // Lo que se ve en pantalla, para el PDF
+    mUltimo = { periodo: MONTH_LABELS[parseInt(mSelMonth)] + ' ' + mSelYear, resumen, dist, ing, gas, pag, gan, sal: _sal, com: _com };
   } catch(e) { console.error('loadMensual error:', e); Toast.error('Error al cargar el resumen mensual'); }
 }
 
@@ -328,8 +343,10 @@ async function loadTrimestral() {
     const crecEl = document.getElementById('t-stat-crec');
     const firstVal = filtered[0]?.total || 0;
     const lastVal = filtered[filtered.length - 1]?.total || 0;
+    let crecPct = null; // null = sin crecimiento calculable (se muestra "-")
     if (firstVal > 0 && filtered.length > 1) {
       const pct = (lastVal - firstVal) / firstVal * 100;
+      crecPct = pct;
       crecEl.textContent = pct.toFixed(1) + '%';
       crecEl.className = 'mt-3 text-2xl font-bold font-heading tabular-nums ' + (pct >= 0 ? 'text-accent-700' : 'text-danger-600');
     } else {
@@ -379,6 +396,9 @@ async function loadTrimestral() {
 
     renderDistribucion('t-dist-neto', 't-dist-neto-card', 't-dist-chart-card', 't-pie-chart', 't-dist-tbl',
       aggDist, tPieChart, c => { tPieChart = c; });
+
+    // Lo que se ve en pantalla, para el PDF
+    tUltimo = { periodo: 'Q' + q + ' ' + tSelYear, trimInfo, filtered, crecPct, aggDist };
   } catch { Toast.error('Error al cargar el reporte trimestral'); }
 }
 
@@ -610,6 +630,7 @@ async function loadReporteAnual() {
 
     const tblAhorro = document.getElementById('ra-tbl-ahorro');
     tblAhorro.replaceChildren();
+    const ahorroFilas = []; // las mismas filas, en texto, para el PDF
 
     const TRIM_LABEL_CLS = ['bg-emerald-100 text-emerald-800','bg-amber-100 text-amber-800','bg-rose-100 text-rose-800','bg-violet-100 text-violet-800'];
 
@@ -639,6 +660,10 @@ async function loadReporteAnual() {
           tr.appendChild(td);
         });
         tblAhorro.appendChild(tr);
+        ahorroFilas.push({ tono: 'normal', celdas: [
+          mi === 0 ? (q + 1) + '° Trim.' : '', RA_MES_FULL[m.mes], fmt(m.total || 0),
+          ...factorList.map(f => fmt((m.total || 0) * f)),
+        ]});
       });
 
       const totalQ = mesesQ.reduce((s, m) => s + (m.total || 0), 0);
@@ -662,6 +687,9 @@ async function loadReporteAnual() {
         trT.appendChild(td);
       });
       tblAhorro.appendChild(trT);
+      ahorroFilas.push({ tono: 'total', celdas: [
+        '', 'Total trimestre', fmt(totalQ), ...factorList.map(f => fmt(totalQ * f)),
+      ]});
 
       const trP = document.createElement('tr');
       trP.className = 'bg-surface-alt';
@@ -680,6 +708,9 @@ async function loadReporteAnual() {
         trP.appendChild(td);
       });
       tblAhorro.appendChild(trP);
+      ahorroFilas.push({ tono: 'muted', celdas: [
+        '', 'Promedio mensual', fmt(promQ), ...factorList.map(f => fmt(promQ * f)),
+      ]});
 
       const trS = document.createElement('tr');
       trS.className = 'bg-orange-50/60 border-b-2 border-border';
@@ -698,7 +729,17 @@ async function loadReporteAnual() {
         trS.appendChild(td);
       });
       tblAhorro.appendChild(trS);
+      ahorroFilas.push({ tono: 'muted', celdas: [
+        '', 'Ahorro semanal', fmt(promQ / 4), ...factorList.map(f => fmt((promQ * f) / 4)),
+      ]});
     }
+
+    // Lo que se ve en pantalla, para el PDF
+    raUltimo = {
+      year: raSelYear, total_anual, promedio_mensual, mejorMes, mejorTrim,
+      mesesVentas, trimestresVentas, total_anual_ventas, promedio_mensual_ventas,
+      crecimientoVentas, distCats, ahorroFilas,
+    };
 
     lucide.createIcons();
   } catch (e) {
@@ -730,8 +771,8 @@ async function compAddMes() {
   const m = document.getElementById('c-add-month').value;
   const y = document.getElementById('c-add-year').value;
   const mes = y + '-' + String(m).padStart(2, '0');
-  if (compMeses.find(x => x.mes === mes)) { Toast.warn('Ese mes ya fue agregado'); return; }
-  if (compMeses.length >= 6) { Toast.warn('Maximo 6 meses a la vez'); return; }
+  if (compMeses.find(x => x.mes === mes)) { Toast.warning('Ese mes ya fue agregado'); return; }
+  if (compMeses.length >= 6) { Toast.warning('Máximo 6 meses a la vez'); return; }
   const btn = document.getElementById('c-btn-add');
   btn.disabled = true;
   try {
@@ -854,8 +895,9 @@ function renderCompChart() {
   });
 }
 
-function renderCompTable() {
-  const rows = compMeses.map((m, i) => {
+// Filas del detalle por mes (pantalla y PDF)
+function compFilas() {
+  return compMeses.map((m, i) => {
     const d = m.data;
     const ing = d.total_ingresos || 0;
     const gas = (d.gastos_fijos || 0) + (d.gastos_variables || 0);
@@ -870,6 +912,10 @@ function renderCompTable() {
     const varPct = prevGan != null && prevGan !== 0 ? ((gan - prevGan) / Math.abs(prevGan) * 100) : null;
     return { label: m.label, ing, gas, pag, gan, varPct };
   });
+}
+
+function renderCompTable() {
+  const rows = compFilas();
 
   renderTable('c-tbl', [
     { key: 'label', label: 'Mes' },
@@ -939,7 +985,7 @@ async function anualAddYear() {
     Toast.warning('Ese año ya fue agregado'); return;
   }
   if (anualYears.length >= 5) {
-    Toast.warning('Maximo 5 años a la vez'); return;
+    Toast.warning('Máximo 5 años a la vez'); return;
   }
   const btn = document.getElementById('a-btn-add');
   btn.disabled = true;
@@ -984,17 +1030,23 @@ function renderAnual() {
   lucide.createIcons();
 }
 
+// ── KPIs de un año (pantalla y PDF) ──
+function anualKpis(y) {
+  const meses     = y.data.meses || [];
+  const totalIng  = meses.reduce((s, m) => s + (m.total   || 0), 0);
+  const totalGas  = meses.reduce((s, m) => s + (m.gastos  || 0), 0);
+  const utilidad  = totalIng - totalGas;
+  const mejorMes  = meses.reduce((best, m) => (m.total > (best?.total || 0) ? m : best), null);
+  return { totalIng, totalGas, utilidad, mejorMes };
+}
+
 // ── KPI cards por año ──
 function renderAnualStats() {
   const grid = document.getElementById('a-stats-grid');
   grid.replaceChildren();
 
   anualYears.forEach((y, i) => {
-    const meses     = y.data.meses || [];
-    const totalIng  = meses.reduce((s, m) => s + (m.total   || 0), 0);
-    const totalGas  = meses.reduce((s, m) => s + (m.gastos  || 0), 0);
-    const utilidad  = totalIng - totalGas;
-    const mejorMes  = meses.reduce((best, m) => (m.total > (best?.total || 0) ? m : best), null);
+    const { totalIng, totalGas, utilidad, mejorMes } = anualKpis(y);
 
     const card = domEl('div', 'bg-surface rounded-xl border border-border p-5 shadow-sm');
 
@@ -1165,11 +1217,8 @@ function renderAnualTable() {
 }
 
 // ── Tabla de totales anuales ──
-function renderAnualTotales() {
-  const wrap = document.getElementById('a-totales-wrap');
-  wrap.replaceChildren();
-
-  const cols = [
+function anualTotalesColumnas() {
+  return [
     { label: 'Año',        fn: y => String(y.year) },
     { label: 'Ingresos',   fn: y => fmt(y.data.meses.reduce((s, m) => s + (m.total  || 0), 0)) },
     { label: 'Gastos Op.', fn: y => fmt(y.data.meses.reduce((s, m) => s + (m.gastos || 0), 0)) },
@@ -1197,6 +1246,13 @@ function renderAnualTotales() {
       }
     },
   ];
+}
+
+function renderAnualTotales() {
+  const wrap = document.getElementById('a-totales-wrap');
+  wrap.replaceChildren();
+
+  const cols = anualTotalesColumnas();
 
   const table = document.createElement('table');
   table.className = 'w-full text-sm font-body';
@@ -1255,6 +1311,332 @@ async function initAnual() {
     });
     renderAnual();
   } catch { /* el usuario puede agregar manualmente */ }
+}
+
+// ══════════════════════════════════════════════════════════
+// ── DESCARGAR PDF ──
+// Cada pestaña empaqueta lo que ya calculó (valores ya formateados, igual que
+// en pantalla) en el contrato de POST /api/v1/reportes/pdf.
+// ══════════════════════════════════════════════════════════
+const PDF_ENDPOINT = '/api/v1/reportes/pdf';
+
+function pdfTono(valor) { return valor >= 0 ? 'positivo' : 'negativo'; }
+
+// '+12%' / '-5%' con los mismos redondeos de la pantalla ("-" si no hay dato)
+function pdfPctCrec(v) {
+  if (v == null || !isFinite(v)) return { texto: '-', tono: 'muted' };
+  const pct = v * 100;
+  return { texto: (pct >= 0 ? '+' : '') + pct.toFixed(0) + '%', tono: pdfTono(pct) };
+}
+
+// Gráfica visible como bloque PNG; null si su tarjeta está oculta o sin dibujar
+function pdfGrafica(canvasId) {
+  const canvas = document.getElementById(canvasId);
+  if (!canvas || !canvas.offsetParent || !(canvas.width > 0)) return null;
+  const tarjeta = canvas.closest('.bg-surface');
+  const h3 = tarjeta && tarjeta.querySelector('h3');
+  return {
+    tipo: 'grafica',
+    titulo: (h3 && h3.textContent.trim()) || 'Gráfica',
+    imagen: canvas.toDataURL('image/png'),
+  };
+}
+
+// Todas las gráficas visibles de un panel, en el orden de pantalla
+function pdfGraficas(panelId) {
+  const panel = document.getElementById(panelId);
+  if (!panel) return [];
+  return Array.from(panel.querySelectorAll('canvas'))
+    .map(c => pdfGrafica(c.id))
+    .filter(Boolean);
+}
+
+// Distribución de ingresos (neto + gráfica + detalle) de Mensual y Trimestral
+function pdfDistribucion(data, canvasId) {
+  const bloques = [];
+  const neto = data.ingreso_neto || 0;
+  const cats = distCategorias(data);
+  if (neto !== 0) {
+    bloques.push({ tipo: 'stats', items: [{ label: 'Ingreso Neto a Distribuir', valor: fmt(neto), tono: 'normal' }] });
+  }
+  const g = pdfGrafica(canvasId);
+  if (g) bloques.push(g);
+  if (cats.length) {
+    bloques.push({
+      tipo: 'tabla', titulo: 'Detalle por Categoría',
+      columnas: [{ label: 'Categoría', align: 'left' }, { label: 'Porcentaje', align: 'right' }, { label: 'Monto', align: 'right' }],
+      filas: cats.map(c => ({ celdas: [c.name, c.pct.toFixed(1) + '%', fmt(c.value)], tono: 'normal' })),
+    });
+  }
+  return bloques;
+}
+
+function pdfMensual() {
+  if (!mUltimo) { Toast.warning('El reporte mensual aún se está cargando'); return null; }
+  const { resumen: r, dist, ing, gas, pag, gan, sal, com } = mUltimo;
+  const er = r.estado_de_resultados || {};
+  const pe = r.punto_de_equilibrio || {};
+  const pctEr = v => ((v || 0) * 100).toFixed(0) + '%';
+  const udi = er.utilidad_despues_impuestos || 0;
+  const imp = r.impuestos || 0;
+
+  const gastosFilas = [
+    { celdas: ['Gastos Fijos', fmt((r.gastos_fijos || 0) - imp)], tono: 'normal' },
+    { celdas: ['Gastos Variables', fmt(r.gastos_variables || 0)], tono: 'normal' },
+  ];
+  if (imp) gastosFilas.push({ celdas: ['Impuestos', fmt(imp)], tono: 'normal' });
+  gastosFilas.push(
+    { celdas: ['Pagos a Doctores', fmt(pag)], tono: 'normal' },
+    { celdas: ['De los cuales: Salarios', fmt(sal)], tono: 'muted' },
+    { celdas: ['De los cuales: Comisiones', fmt(com)], tono: 'muted' },
+  );
+
+  const bloques = [
+    { tipo: 'stats', items: [
+      { label: 'Total Ingresos', valor: fmt(ing), tono: 'normal' },
+      { label: 'Total Gastos', valor: fmt(gas), tono: 'normal' },
+      { label: 'Pagos Doctores', valor: fmt(pag), sub: 'Sal: ' + fmt(sal) + '  |  Com: ' + fmt(com), tono: 'normal' },
+      { label: 'Ganancia Neta', valor: fmt(gan), tono: pdfTono(gan) },
+    ]},
+  ];
+  const linea = pdfGrafica('m-line-chart');
+  if (linea) bloques.push(linea);
+  bloques.push(
+    { tipo: 'tabla', titulo: 'Desglose de Ingresos',
+      columnas: [{ label: 'Concepto', align: 'left' }, { label: 'Monto', align: 'right' }],
+      filas: [
+        { celdas: ['Efectivo', fmt(r.ingresos_efectivo || 0)], tono: 'normal' },
+        { celdas: ['Banco / Transferencia', fmt(r.ingresos_banco || 0)], tono: 'normal' },
+        { celdas: ['Com. Bancarias', fmt(r.total_comisiones_bancarias || 0)], tono: 'normal' },
+        { celdas: ['Com. Especialistas', fmt(r.total_comisiones_especialistas || 0)], tono: 'normal' },
+      ]},
+    { tipo: 'tabla', titulo: 'Desglose de Gastos',
+      columnas: [{ label: 'Concepto', align: 'left' }, { label: 'Monto', align: 'right' }],
+      filas: gastosFilas },
+    { tipo: 'lista', titulo: 'Estado de Resultados', filas: [
+      { label: 'Ventas Totales', valor: fmt(er.ventas_totales || 0), tono: 'normal' },
+      { label: 'Gastos Variables', valor: fmt(er.gastos_variables || 0), tono: 'negativo' },
+      { label: 'Utilidad Bruta', valor: fmt(er.utilidad_bruta || 0), tono: 'normal' },
+      { label: '% Utilidad Bruta', valor: pctEr(er.pct_utilidad_bruta), tono: 'muted' },
+      { label: 'Gastos Fijos', valor: fmt(er.gastos_fijos || 0), tono: 'negativo' },
+      { label: 'Utilidad Antes de Impuestos', valor: fmt(er.utilidad_antes_impuestos || 0), tono: 'normal' },
+      { label: 'Impuestos', valor: fmt(er.impuestos || 0), tono: 'negativo' },
+      { label: '% Utilidad', valor: pctEr(er.pct_utilidad), tono: 'muted' },
+      { label: 'Utilidad Después de Impuestos', valor: fmt(udi), tono: 'total' },
+    ]},
+    { tipo: 'lista', titulo: 'Punto de Equilibrio', subtitulo: 'Ventas mínimas para cubrir costos fijos', filas: [
+      { label: 'Punto de Equilibrio', valor: fmt(pe.punto_equilibrio || 0), tono: 'normal' },
+      { label: '50% de las Ventas', valor: fmt(pe.cincuenta_pct_ventas || 0), tono: 'normal' },
+    ]},
+    { tipo: 'lista', titulo: 'Ingresos por Canal', filas: [
+      { label: 'Total de Ingresos', valor: fmt(r.total_ingresos || 0), tono: 'normal' },
+      { label: 'Comisiones Bancarias', valor: fmt(r.total_comisiones_bancarias || 0), tono: 'negativo' },
+      { label: 'Comisiones Especialistas', valor: fmt(r.total_comisiones_especialistas || 0), tono: 'negativo' },
+      { label: 'Ingresos en Efectivo', valor: fmt(r.ingresos_efectivo || 0), tono: 'normal' },
+      { label: 'Ingresos en Cuentas Bancarias', valor: fmt(r.ingresos_banco || 0), tono: 'normal' },
+      { label: 'IVA por regresar al SAT', valor: fmt(r.iva_por_regresar_al_sat || 0), tono: 'normal' },
+    ]},
+    ...pdfDistribucion(dist, 'm-pie-chart'),
+  );
+  return { titulo: 'Reporte Mensual', periodo: mUltimo.periodo, orientacion: 'portrait', bloques };
+}
+
+function pdfTrimestral() {
+  if (!tUltimo) { Toast.warning('El reporte trimestral aún se está cargando'); return null; }
+  const { trimInfo, filtered, crecPct, aggDist } = tUltimo;
+  const bloques = [
+    { tipo: 'stats', items: [
+      { label: 'Promedio Mensual Ingresos', valor: fmt(trimInfo.promedio || 0), tono: 'normal' },
+      { label: 'Promedio Mensual Gastos', valor: fmt(trimInfo.promedio_gastos || 0), tono: 'normal' },
+      { label: 'Crecimiento', valor: crecPct == null ? '-' : crecPct.toFixed(1) + '%', tono: crecPct == null ? 'normal' : pdfTono(crecPct) },
+    ]},
+  ];
+  const barras = pdfGrafica('t-bar-chart');
+  if (barras) bloques.push(barras);
+  bloques.push({
+    tipo: 'tabla', titulo: 'Desglose Mensual',
+    columnas: [{ label: 'Mes', align: 'left' }, { label: 'Ingresos', align: 'right' }, { label: 'Gastos', align: 'right' }],
+    filas: filtered.map(m => ({ celdas: [MONTH_NAMES[m.mes] || ('Mes ' + m.mes), fmt(m.total || 0), fmt(m.gastos || 0)], tono: 'normal' })),
+  });
+  bloques.push(...pdfDistribucion(aggDist, 't-pie-chart'));
+  return { titulo: 'Reporte Trimestral', periodo: tUltimo.periodo, orientacion: 'portrait', bloques };
+}
+
+function pdfReporteAnual() {
+  if (!raUltimo) { Toast.warning('El reporte anual aún se está cargando'); return null; }
+  const u = raUltimo;
+  // "Mejor mes / trimestre": con valor en verde y su etiqueta como sub; sin datos, "-"
+  const mejor = (item, etiqueta) => (item && item.total !== 0)
+    ? { valor: fmt(item.total), sub: etiqueta, tono: 'positivo' }
+    : { valor: '-', tono: 'normal' };
+
+  const bloques = [
+    { tipo: 'stats', items: [
+      { label: 'Total Anual', valor: fmt(u.total_anual), tono: 'normal' },
+      { label: 'Promedio Mensual', valor: fmt(u.promedio_mensual), tono: 'normal' },
+      { label: 'Mejor Mes', ...mejor(u.mejorMes, u.mejorMes && RA_MES_FULL[u.mejorMes.mes]) },
+      { label: 'Mejor Trimestre', ...mejor(u.mejorTrim, u.mejorTrim && RA_TRIM_LABELS[u.mejorTrim.trimestre - 1]) },
+    ]},
+  ];
+  const barras = pdfGrafica('ra-bar-chart');
+  if (barras) bloques.push(barras);
+
+  const trimFilas = [];
+  u.trimestresVentas.forEach((t, i) => {
+    trimFilas.push({ celdas: ['Total ' + (i + 1) + '° trimestre', fmt(t.total || 0)], tono: 'normal' });
+    trimFilas.push({ celdas: ['Promedio ' + (i + 1) + '° trimestre', fmt(t.promedio || 0)], tono: 'muted' });
+  });
+  trimFilas.push({ celdas: ['Total anual', fmt(u.total_anual_ventas)], tono: 'total' });
+  trimFilas.push({ celdas: ['Promedio anual', fmt(u.promedio_mensual_ventas)], tono: 'total' });
+
+  bloques.push(
+    { tipo: 'tabla', titulo: 'Promedios Trimestrales: Meses', subtitulo: 'Ventas totales por mes',
+      columnas: [{ label: 'Mes', align: 'left' }, { label: 'Ventas', align: 'right' }],
+      filas: u.mesesVentas.map(m => ({ celdas: [RA_MES_FULL[m.mes].toUpperCase(), fmt(m.total || 0)], tono: 'normal' })) },
+    { tipo: 'tabla', titulo: 'Promedios Trimestrales: Trimestres',
+      columnas: [{ label: 'Concepto', align: 'left' }, { label: 'Monto', align: 'right' }],
+      filas: trimFilas },
+    { tipo: 'tabla', titulo: '% de Crecimiento', subtitulo: 'Crecimiento mes a mes',
+      columnas: [{ label: 'Periodo', align: 'left' }, { label: 'Crecimiento', align: 'right' }],
+      filas: u.crecimientoVentas.map((c, i) => {
+        const p = pdfPctCrec(c.porcentaje);
+        return { celdas: [RA_CREC_LABELS[i] || (c.de_mes + '-' + c.a_mes), p.texto], tono: p.tono };
+      }) },
+    { tipo: 'tabla', titulo: 'Sistema de Ahorro',
+      subtitulo: 'Distribución mensual de la ganancia neta según porcentajes configurados',
+      columnas: [
+        { label: 'Trimestre', align: 'left' }, { label: 'Mes', align: 'left' }, { label: 'Ganancia Neta', align: 'right' },
+        ...u.distCats.map(c => ({ label: c.porcentaje + '% ' + c.nombre, align: 'right' })),
+      ],
+      filas: u.ahorroFilas },
+  );
+  return { titulo: 'Reporte Anual', periodo: String(u.year), orientacion: 'landscape', bloques };
+}
+
+function pdfComparativa() {
+  if (!compMeses.length) { Toast.warning('Agrega al menos un mes para comparar'); return null; }
+  const bloques = [
+    // Un item por mes (hasta 6): con 3 KPIs por mes se pasaría del máximo de 12
+    { tipo: 'stats', items: compMeses.map(m => {
+      const d = m.data;
+      const ing = d.total_ingresos || 0;
+      const gas = (d.gastos_fijos || 0) + (d.gastos_variables || 0) + (d.total_pagos_doctores || 0);
+      const gan = d.utilidad_neta != null ? d.utilidad_neta : (ing - gas);
+      return { label: m.label, valor: fmt(ing), sub: 'Gastos ' + fmt(gas) + '  |  Utilidad ' + fmt(gan), tono: 'normal' };
+    })},
+    ...pdfGraficas('panel-comparativa'),
+    { tipo: 'tabla', titulo: 'Detalle por Mes',
+      columnas: [
+        { label: 'Mes', align: 'left' }, { label: 'Ingresos', align: 'right' }, { label: 'Gastos Op.', align: 'right' },
+        { label: 'Pagos Dr.', align: 'right' }, { label: 'Utilidad', align: 'right' }, { label: 'Var. Utilidad', align: 'right' },
+      ],
+      filas: compFilas().map(f => ({
+        celdas: [
+          f.label, fmt(f.ing), fmt(f.gas), fmt(f.pag), fmt(f.gan),
+          f.varPct == null ? '-' : (f.varPct >= 0 ? '+' : '') + f.varPct.toFixed(1) + '%',
+        ],
+        tono: f.gan < 0 ? 'negativo' : 'normal',
+      })) },
+  ];
+  return { titulo: 'Comparativa Mensual', periodo: compMeses.map(m => m.label).join(', '), orientacion: 'portrait', bloques };
+}
+
+function pdfAnual() {
+  if (!anualYears.length) { Toast.warning('Agrega al menos un año'); return null; }
+  // Una lista por año: 5 años x 4 KPIs rebasaría el máximo de 12 items de un bloque stats
+  const kpis = anualYears.map(y => {
+    const { totalIng, totalGas, utilidad, mejorMes } = anualKpis(y);
+    return { tipo: 'lista', titulo: String(y.year), filas: [
+      { label: 'Ingresos', valor: fmt(totalIng), tono: 'normal' },
+      { label: 'Gastos Op.', valor: fmt(totalGas), tono: 'negativo' },
+      { label: 'Utilidad', valor: fmt(utilidad), tono: pdfTono(utilidad) },
+      { label: 'Mejor mes', valor: mejorMes ? MONTH_SHORT[mejorMes.mes - 1] + ' ' + fmt(mejorMes.total) : '-', tono: 'muted' },
+    ]};
+  });
+
+  const columnasMes = [{ label: 'Mes', align: 'left' }];
+  anualYears.forEach(y => {
+    columnasMes.push({ label: y.year + ' Ingresos', align: 'right' }, { label: y.year + ' Utilidad', align: 'right' });
+  });
+  const filasMes = MONTH_SHORT.map((mes, mi) => {
+    const celdas = [mes];
+    anualYears.forEach(y => {
+      const m = (y.data.meses || [])[mi] || {};
+      const ing = m.total || 0, gas = m.gastos || 0;
+      if (ing === 0 && gas === 0) celdas.push('—', '—');
+      else celdas.push(fmt(ing), fmt(ing - gas));
+    });
+    return { celdas, tono: 'normal' };
+  });
+
+  const cols = anualTotalesColumnas();
+  const bloques = [
+    ...kpis,
+    ...pdfGraficas('panel-anual'),
+    { tipo: 'tabla', titulo: 'Desglose mensual', columnas: columnasMes, filas: filasMes },
+    { tipo: 'tabla', titulo: 'Totales anuales',
+      columnas: cols.map(c => ({ label: c.label, align: (c.label === 'Año' || c.label === 'Mejor mes') ? 'left' : 'right' })),
+      filas: anualYears.map(y => ({ celdas: cols.map(c => c.fn(y)), tono: 'normal' })) },
+  ];
+  return { titulo: 'Comparativa Anual', periodo: anualYears.map(y => y.year).join(', '), orientacion: 'landscape', bloques };
+}
+
+// Payload de la pestaña visible; null si no hay nada que descargar
+function pdfPayload() {
+  switch (currentTab) {
+    case 'mensual': return pdfMensual();
+    case 'trimestral': return pdfTrimestral();
+    case 'reporteanual': return pdfReporteAnual();
+    case 'comparativa': return pdfComparativa();
+    case 'anual': return pdfAnual();
+    default: return null;
+  }
+}
+
+// Nombre del archivo según Content-Disposition, con respaldo
+function pdfNombreArchivo(response) {
+  const cd = response.headers.get('Content-Disposition') || '';
+  const m = /filename\*\s*=\s*(?:UTF-8'')?"?([^";]+)"?/i.exec(cd) || /filename\s*=\s*"?([^";]+)"?/i.exec(cd);
+  if (!m) return 'Reporte.pdf';
+  try { return decodeURIComponent(m[1]); } catch { return m[1]; }
+}
+
+async function descargarPdfReporte() {
+  const payload = pdfPayload();
+  if (!payload) return;
+  const btn = document.getElementById('btn-descargar-pdf');
+  const texto = document.getElementById('btn-descargar-pdf-texto');
+  const textoOriginal = texto.textContent;
+  btn.disabled = true;
+  texto.textContent = 'Generando…';
+  try {
+    const url = PDF_ENDPOINT + (AS_TENANT ? '?as_tenant=' + AS_TENANT : '');
+    const enviar = () => fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + Auth.getToken() },
+      body: JSON.stringify(payload),
+    });
+    let response = await enviar();
+    if (response.status === 401 && await Auth.refreshAccessToken()) response = await enviar();
+    if (!response.ok) {
+      let data = {};
+      try { data = await response.json(); } catch { /* respuesta sin JSON */ }
+      throw new Error(data.error || 'No se pudo generar el PDF');
+    }
+    const blob = await response.blob();
+    const enlace = document.createElement('a');
+    enlace.href = URL.createObjectURL(blob);
+    enlace.download = pdfNombreArchivo(response);
+    document.body.appendChild(enlace);
+    enlace.click();
+    enlace.remove();
+    URL.revokeObjectURL(enlace.href);
+  } catch (e) {
+    Toast.error(e.message || 'No se pudo generar el PDF');
+  } finally {
+    btn.disabled = false;
+    texto.textContent = textoOriginal;
+  }
 }
 
 // Init default tab

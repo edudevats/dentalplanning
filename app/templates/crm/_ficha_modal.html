@@ -67,6 +67,68 @@
               <textarea id="fp-notas" rows="3" class="block w-full rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface"></textarea></div>
           </div>
         </div>
+        <!-- Seguimiento, origen y preferencias: lo que permite hacer volver al paciente
+             y medir de dónde llegan. Las opciones de los <select> las pinta ficha.js. -->
+        <div class="mt-6 pt-5 border-t border-border grid grid-cols-1 md:grid-cols-3 gap-x-6 gap-y-5">
+          <section class="space-y-3" aria-labelledby="fp-sec-seguimiento">
+            <h3 id="fp-sec-seguimiento" class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-text-muted font-body mb-2"><i data-lucide="repeat" class="h-3.5 w-3.5"></i> Seguimiento y retorno</h3>
+            <div><label for="fp-motivo-consulta" class="block text-sm font-medium text-text-secondary mb-1 font-body">Motivo de consulta / interés</label>
+              <input id="fp-motivo-consulta" type="text" maxlength="300" placeholder="Ej. Ortodoncia, blanqueamiento" class="block w-full rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface min-h-[40px]" /></div>
+            <div class="grid grid-cols-2 gap-3">
+              <div><label for="fp-prioridad" class="block text-sm font-medium text-text-secondary mb-1 font-body">Prioridad</label>
+                <select id="fp-prioridad" class="block w-full rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface min-h-[40px]"></select></div>
+              <div><label for="fp-intervalo-recall" class="block text-sm font-medium text-text-secondary mb-1 font-body">Recall cada</label>
+                <select id="fp-intervalo-recall" class="block w-full rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface min-h-[40px]">
+                  <option value="">Sin recall</option>
+                  <option value="3">3 meses</option>
+                  <option value="4">4 meses</option>
+                  <option value="6">6 meses</option>
+                  <option value="12">12 meses</option>
+                </select></div>
+            </div>
+            <div><label for="fp-proximo-recall" class="block text-sm font-medium text-text-secondary mb-1 font-body">Próximo recall (manual)</label>
+              <input id="fp-proximo-recall" type="date" class="block w-full rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface min-h-[40px]" />
+              <p id="fp-recall-info" class="mt-1 text-[11px] text-text-muted font-body"></p></div>
+            <div id="fp-motivo-baja-caja"><label for="fp-motivo-baja" class="block text-sm font-medium text-text-secondary mb-1 font-body">Motivo de baja</label>
+              <select id="fp-motivo-baja" class="block w-full rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface min-h-[40px]"></select></div>
+          </section>
+
+          <section class="space-y-3" aria-labelledby="fp-sec-origen">
+            <h3 id="fp-sec-origen" class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-text-muted font-body mb-2"><i data-lucide="megaphone" class="h-3.5 w-3.5"></i> Origen (marketing)</h3>
+            <div><label for="fp-estrategia" class="block text-sm font-medium text-text-secondary mb-1 font-body">¿Cómo nos conoció?</label>
+              <select id="fp-estrategia" class="block w-full rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface min-h-[40px]"></select>
+              <p class="mt-1 text-[11px] text-text-muted font-body">Las opciones se administran en Configuración → Estrategias de marketing.</p></div>
+            <div><label for="fp-origen-detalle" class="block text-sm font-medium text-text-secondary mb-1 font-body">Detalle del origen</label>
+              <input id="fp-origen-detalle" type="text" maxlength="200" placeholder="Ej. Anuncio de blanqueamiento de diciembre" class="block w-full rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface min-h-[40px]" /></div>
+            <div class="relative"><label for="fp-referido" class="block text-sm font-medium text-text-secondary mb-1 font-body">Referido por (paciente)</label>
+              <input id="fp-referido" type="text" autocomplete="off" placeholder="Buscar paciente…" class="block w-full rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface min-h-[40px]" />
+              <div id="fp-referido-sugerencias" class="hidden absolute z-10 mt-1 w-full rounded-lg border border-border bg-surface shadow-lg max-h-48 overflow-y-auto"></div></div>
+            <div><label for="fp-primer-contacto" class="block text-sm font-medium text-text-secondary mb-1 font-body">Fecha de primer contacto</label>
+              <input id="fp-primer-contacto" type="date" class="block w-full rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface min-h-[40px]" /></div>
+          </section>
+
+          <section class="space-y-3" aria-labelledby="fp-sec-contacto">
+            <h3 id="fp-sec-contacto" class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-text-muted font-body mb-2"><i data-lucide="message-circle" class="h-3.5 w-3.5"></i> Contacto y perfil</h3>
+            <div class="grid grid-cols-2 gap-3">
+              <div><label for="fp-canal" class="block text-sm font-medium text-text-secondary mb-1 font-body">Canal preferido</label>
+                <select id="fp-canal" class="block w-full rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface min-h-[40px]"></select></div>
+              <div><label for="fp-horario" class="block text-sm font-medium text-text-secondary mb-1 font-body">Horario</label>
+                <select id="fp-horario" class="block w-full rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface min-h-[40px]"></select></div>
+            </div>
+            <div><label for="fp-acepta-marketing" class="block text-sm font-medium text-text-secondary mb-1 font-body">Acepta promociones</label>
+              <select id="fp-acepta-marketing" class="block w-full rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface min-h-[40px]">
+                <option value="">No se le ha preguntado</option>
+                <option value="si">Sí, acepta recibirlas</option>
+                <option value="no">No desea recibirlas</option>
+              </select></div>
+            <div class="grid grid-cols-2 gap-3">
+              <div><label for="fp-genero" class="block text-sm font-medium text-text-secondary mb-1 font-body">Género</label>
+                <select id="fp-genero" class="block w-full rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface min-h-[40px]"></select></div>
+              <div><label for="fp-colonia" class="block text-sm font-medium text-text-secondary mb-1 font-body">Colonia / zona</label>
+                <input id="fp-colonia" type="text" maxlength="120" class="block w-full rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface min-h-[40px]" /></div>
+            </div>
+          </section>
+        </div>
         <div class="flex gap-2 pt-4 md:justify-end">
           <button type="button" onclick="Ficha.guardar()"
                   class="flex-1 md:flex-none md:min-w-[160px] rounded-lg bg-primary-500 hover:bg-primary-600 text-white px-4 py-2 text-sm font-medium cursor-pointer transition-colors duration-200">Guardar</button>

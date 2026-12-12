@@ -478,11 +478,18 @@ def ticket_simple(ingreso_id):
             id=ing.sucursal_id, tenant_id=g.tenant_id
         ).first()
 
-    # El recibo es de la VISITA, no del renglón: si el paciente vino por una
-    # limpieza y una corona, se lleva un papel con las dos. Un ingreso suelto
-    # (visita_uid nulo) devuelve un solo concepto, como siempre.
-    from app.edr.services import hermanos_de_visita
-    lineas = hermanos_de_visita(ing)
+    # El recibo es del COBRO, no del renglón: si el paciente vino por una
+    # limpieza y una corona, se lleva un papel con las dos. Y si pagó por toda
+    # la familia, con las de todos: cada hijo tiene su propia visita
+    # (`visita_uid`), pero lo que se pagó junto es el ticket. Los ingresos
+    # viejos sin ticket siguen agrupándose por visita.
+    if ing.ticket:
+        lineas = sorted(ing.ticket.ingresos, key=lambda i: i.id)
+        paciente = _paciente_del_ticket(ing.ticket)
+    else:
+        from app.edr.services import hermanos_de_visita
+        lineas = hermanos_de_visita(ing)
+        paciente = (ing.paciente or "").strip() or None
 
     return jsonify({
         "facturable": False,
@@ -496,7 +503,7 @@ def ticket_simple(ingreso_id):
         "direccion": suc.direccion if suc else None,
         "telefono": suc.telefono if suc else None,
         "fecha": ing.fecha.isoformat(),
-        "paciente": (ing.paciente or "").strip() or None,
+        "paciente": paciente,
         "conceptos": [{"nombre": l.nombre_tratamiento or "Servicio",
                        "monto": round(l.monto or 0.0, 2)} for l in lineas],
         "total": round(sum(l.monto or 0.0 for l in lineas), 2),

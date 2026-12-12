@@ -122,7 +122,7 @@
 <div id="modal-form" class="hidden fixed inset-0 z-50 overflow-y-auto">
   <div class="flex min-h-full items-end sm:items-center justify-center p-4">
     <div class="fixed inset-0 bg-black/40" onclick="Modal.close('modal-form')"></div>
-    <div class="relative bg-surface rounded-2xl shadow-xl w-full max-w-2xl">
+    <div class="relative bg-surface rounded-2xl shadow-xl w-full max-w-4xl">
       <div class="flex items-center justify-between px-6 py-4 border-b border-border">
         <h2 id="modal-title" class="text-base font-semibold font-heading text-text-primary">Nuevo Ingreso</h2>
         <button type="button" onclick="Modal.close('modal-form')" class="p-2 rounded-lg text-text-muted hover:bg-surface-hover transition-colors cursor-pointer"><i data-lucide="x" class="h-4 w-4"></i></button>
@@ -135,7 +135,11 @@
             <input id="f-paciente" type="text" list="dl-pacientes" placeholder="Nombre del paciente" class="block w-full rounded-lg border border-border px-3 py-2.5 text-sm font-body text-text-primary placeholder:text-text-muted min-h-[44px] bg-surface focus:outline-none focus:ring-2 focus:ring-primary-300 focus:border-primary-500" />
             <input id="f-paciente-id" type="hidden" />
             <datalist id="dl-pacientes"></datalist>
-            <p id="f-paciente-hint" class="hidden text-[11px] text-text-muted mt-1 font-body"></p></div>
+            <div id="f-paciente-nuevo" class="hidden mt-1 rounded-lg bg-primary-50 px-2 py-1.5">
+              <p id="f-paciente-hint" class="text-[11px] text-primary-700 font-body">Paciente nuevo: se registrará en el CRM</p>
+              <input id="f-paciente-tel" type="tel" placeholder="Teléfono (opcional)" class="mt-1 block w-full rounded-md border border-border px-2 py-1 text-xs font-body bg-surface focus:outline-none focus:ring-2 focus:ring-primary-300" />
+            </div>
+            <p class="text-[11px] text-text-muted mt-1 font-body">Si el ticket es de varios pacientes (p. ej. una familia), elige el de cada tratamiento abajo.</p></div>
           <div class="sm:col-span-2">
             <label class="block text-sm font-medium text-text-secondary mb-1 font-body">Tratamientos</label>
             <div id="f-lineas" class="space-y-2"></div>
@@ -216,7 +220,22 @@
 </div>
 
 <template id="tpl-linea">
-  <div class="linea grid grid-cols-1 sm:grid-cols-[2fr_1.5fr_1fr_1fr_1fr_auto] gap-2 items-start">
+  <div class="linea grid grid-cols-1 sm:grid-cols-[1.6fr_2fr_1.5fr_1fr_1fr_1fr_auto] gap-2 items-start">
+    <!-- El paciente de ESTE tratamiento: una familia paga junta, pero cada
+         tratamiento va al expediente de quien lo recibió. Vacío = el paciente
+         de la visita (campo de arriba). Al editar se vuelve invisible (no se
+         quita, para no mover la rejilla): un renglón editado ya tiene su
+         paciente arriba. -->
+    <div class="l-paciente-wrap">
+      <input list="dl-pacientes" autocomplete="off" placeholder="Mismo paciente"
+             class="l-paciente block w-full rounded-lg border border-border px-3 py-2.5 text-sm font-body min-h-[44px] bg-surface focus:outline-none focus:ring-2 focus:ring-primary-300" />
+      <!-- "Paciente nuevo": sólo aparece cuando el nombre no está en el CRM. -->
+      <div class="l-paciente-nuevo hidden mt-1 rounded-lg bg-primary-50 px-2 py-1.5">
+        <p class="text-[11px] text-primary-700 font-body">Paciente nuevo: se registrará en el CRM</p>
+        <input type="tel" placeholder="Teléfono (opcional)"
+               class="l-paciente-tel mt-1 block w-full rounded-md border border-border px-2 py-1 text-xs font-body bg-surface focus:outline-none focus:ring-2 focus:ring-primary-300" />
+      </div>
+    </div>
     <input list="dl-tratamientos" autocomplete="off" placeholder="Tratamiento..."
            class="l-tratamiento block w-full rounded-lg border border-border px-3 py-2.5 text-sm font-body min-h-[44px] bg-surface focus:outline-none focus:ring-2 focus:ring-primary-300" />
     <!-- El doctor de ESTE tratamiento. Nace con el de la visita y sólo se
@@ -332,29 +351,60 @@ async function initCrmAutocomplete() {
   } catch { /* sin CRM la página funciona igual */ }
 }
 
-function syncPacienteId() {
-  if (crmPacientes === null) return;
-  const nombre = document.getElementById('f-paciente').value.trim().toLowerCase();
-  const match = crmPacientes.find(p => p.nombre.trim().toLowerCase() === nombre);
-  document.getElementById('f-paciente-id').value = match ? match.id : '';
-  const hint = document.getElementById('f-paciente-hint');
-  if (nombre && !match) {
-    hint.textContent = 'Paciente nuevo: se creará en el CRM al guardar.';
-    hint.classList.remove('hidden');
-  } else {
-    hint.classList.add('hidden');
-  }
+function normNombre(s) { return String(s || '').trim().toLowerCase(); }
+
+// El paciente del CRM con ese nombre exacto, o null. Lo comparten el campo de
+// la visita y el de cada tratamiento.
+function pacienteCrmPorNombre(nombre) {
+  const n = normNombre(nombre);
+  if (!n || crmPacientes === null) return null;
+  return crmPacientes.find(p => normNombre(p.nombre) === n) || null;
 }
 
-async function resolverPacienteId() {
-  /* Devuelve el paciente_id a mandar en el ingreso (crea el paciente si es nuevo). */
+function syncPacienteId() {
+  if (crmPacientes === null) return;
+  const nombre = document.getElementById('f-paciente').value;
+  const match = pacienteCrmPorNombre(nombre);
+  document.getElementById('f-paciente-id').value = match ? match.id : '';
+  document.getElementById('f-paciente-nuevo')
+    .classList.toggle('hidden', !(normNombre(nombre) && !match));
+  // El paciente de la visita es el "mismo" de las líneas vacías: una línea
+  // que escribió ese nombre ya no es nueva por su cuenta.
+  todasLasLineas().forEach(syncPacienteLinea);
+}
+
+// Muestra la sección "Paciente nuevo" de la línea solo si el nombre no está en
+// el CRM y no es el mismo de la visita (ese ya avisa arriba).
+function syncPacienteLinea(nodo) {
+  const caja = nodo.querySelector('.l-paciente-nuevo');
+  const nombre = nodo.querySelector('.l-paciente').value;
+  const esNuevo = crmPacientes !== null && !editingId
+    && normNombre(nombre)
+    && normNombre(nombre) !== normNombre(document.getElementById('f-paciente').value)
+    && !pacienteCrmPorNombre(nombre);
+  caja.classList.toggle('hidden', !esNuevo);
+}
+
+// El paciente_id de un nombre: el del CRM si ya existe, si no lo crea. El
+// `cache` vive lo que dura un guardado: si dos líneas traen al mismo paciente
+// nuevo (dos tratamientos del mismo hijo), se crea una sola vez.
+async function resolverPaciente(nombre, telefono, cache) {
   if (crmPacientes === null) return undefined; // CRM no activo: no tocar payload
-  const nombre = document.getElementById('f-paciente').value.trim();
+  nombre = String(nombre || '').trim();
   if (!nombre) return undefined;
-  const existente = document.getElementById('f-paciente-id').value;
-  if (existente) return Number(existente);
-  const creado = await API.post('/crm/pacientes', { nombre, estatus_crm: 'activo' });
+  const n = normNombre(nombre);
+  if (cache.has(n)) return cache.get(n);
+  const existente = pacienteCrmPorNombre(nombre);
+  if (existente) { cache.set(n, existente.id); return existente.id; }
+  const tel = String(telefono || '').trim();
+  const creado = await API.post('/crm/pacientes', {
+    nombre, estatus_crm: 'activo', ...(tel ? { telefono: tel } : {}),
+  });
   crmPacientes.push(creado);
+  // Nuevo en el datalist: el siguiente cobro ya lo encuentra al teclear.
+  const o = document.createElement('option'); o.value = creado.nombre;
+  document.getElementById('dl-pacientes').appendChild(o);
+  cache.set(n, creado.id);
   return creado.id;
 }
 
@@ -577,9 +627,8 @@ function openCreate() {
   editingId = null;
   document.getElementById('modal-title').textContent = 'Nuevo Ingreso';
   document.getElementById('save-text').textContent = 'Guardar';
-  ['f-fecha','f-paciente','f-paciente-id','f-com-ban'].forEach(id => document.getElementById(id).value = '');
-  const hintP = document.getElementById('f-paciente-hint');
-  if (hintP) hintP.classList.add('hidden');
+  ['f-fecha','f-paciente','f-paciente-id','f-paciente-tel','f-com-ban'].forEach(id => document.getElementById(id).value = '');
+  document.getElementById('f-paciente-nuevo').classList.add('hidden');
   document.getElementById('f-factura').checked = false;  // Factura OFF por defecto
   document.getElementById('f-ticket-folio').value = '';
   document.getElementById('f-comentarios').value = '';
@@ -609,8 +658,8 @@ function openEdit(row) {
   document.getElementById('f-fecha').value = row.fecha ? row.fecha.slice(0, 10) : '';
   document.getElementById('f-paciente').value = row.paciente || '';
   document.getElementById('f-paciente-id').value = row.paciente_id || '';
-  const hintP = document.getElementById('f-paciente-hint');
-  if (hintP) hintP.classList.add('hidden');
+  document.getElementById('f-paciente-tel').value = '';
+  document.getElementById('f-paciente-nuevo').classList.add('hidden');
   document.getElementById('f-com-ban').value = row.comision_bancaria ?? '';
   document.getElementById('f-factura').checked = !!row.factura;
   document.getElementById('f-descuento').value = row.descuento_pct ? String(row.descuento_pct) : '0';
@@ -681,6 +730,10 @@ function agregarLinea(datos) {
       nodo.querySelector('.l-cupon').value = datos.cuponCodigo || '';
     }
   }
+  // Editar es de un renglón y su paciente es el de arriba: el campo de la
+  // línea se vuelve invisible (no se quita, para no descuadrar la rejilla).
+  nodo.querySelector('.l-paciente-wrap').classList.toggle('invisible', !!editingId);
+  nodo.querySelector('.l-paciente').addEventListener('input', () => syncPacienteLinea(nodo));
   nodo.querySelector('.l-tratamiento').addEventListener('change', () => {
     recalcularLinea(nodo);
     // El cupón está atado a un tratamiento concreto: cambiar de tratamiento
@@ -864,6 +917,10 @@ function lineasConPosicion() {
     );
     return {
       pos: i + 1,
+      // Fuera de `datos`: el id del CRM se resuelve en handleSave (puede
+      // crear al paciente), y una línea editada no manda paciente propio.
+      paciente: editingId ? '' : l.querySelector('.l-paciente').value.trim(),
+      telefono: l.querySelector('.l-paciente-tel').value,
       datos: {
         tratamiento_id: tx ? tx.id : null,
         nombre_tratamiento: tx ? tx.nombre : (l.querySelector('.l-tratamiento').value.trim() || null),
@@ -933,9 +990,31 @@ async function handleSave() {
   const btn = document.getElementById('save-btn'); const txt = document.getElementById('save-text');
   btn.disabled = true; txt.textContent = 'Guardando...';
 
+  // Los pacientes nuevos se crean en el CRM antes del cobro: el de la visita
+  // y el de cada tratamiento que trae uno distinto. Una línea vacía, o con el
+  // mismo nombre de arriba, hereda el de la visita en el backend.
   let pacienteId;
-  try { pacienteId = await resolverPacienteId(); }
-  catch (e) { Toast.error('No se pudo crear el paciente en el CRM'); btn.disabled = false; txt.textContent = editingId ? 'Actualizar' : 'Guardar'; return; }
+  try {
+    const cache = new Map();
+    // El id que ya trae el campo manda (al editar es el del renglón, aunque
+    // al paciente le hayan cambiado el nombre en el CRM); syncPacienteId lo
+    // borra en cuanto alguien teclea otro nombre.
+    const idArriba = document.getElementById('f-paciente-id').value;
+    pacienteId = (crmPacientes !== null && idArriba)
+      ? Number(idArriba)
+      : await resolverPaciente(
+          paciente, document.getElementById('f-paciente-tel').value, cache);
+    for (const x of conPos) {
+      if (!x.paciente || normNombre(x.paciente) === normNombre(paciente)) continue;
+      const pid = await resolverPaciente(x.paciente, x.telefono, cache);
+      x.datos.paciente = x.paciente;
+      if (pid !== undefined) x.datos.paciente_id = pid;
+    }
+  } catch (e) {
+    Toast.error('No se pudo crear el paciente en el CRM');
+    btn.disabled = false; txt.textContent = editingId ? 'Actualizar' : 'Guardar';
+    return;
+  }
 
   const comun = {
     fecha, paciente,

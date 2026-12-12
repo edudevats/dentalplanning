@@ -31,6 +31,78 @@ const Ficha = (() => {
     } catch { /* opcional */ }
   }
 
+  // Selects de catálogo de la sección de seguimiento/origen. Los fijos se pintan
+  // una vez; las estrategias se piden al abrir (pudieron agregarse en Ajustes).
+  let catalogosListos = false;
+  async function cargarCatalogos() {
+    if (!catalogosListos) {
+      const E = CRM_ETIQUETAS;
+      document.getElementById('fp-prioridad').innerHTML = opcionesCrm(E.prioridad, '', 'Sin definir');
+      document.getElementById('fp-motivo-baja').innerHTML = opcionesCrm(E.motivoBaja, '', 'Sin motivo');
+      document.getElementById('fp-canal').innerHTML = opcionesCrm(E.canal, '', 'Cualquiera');
+      document.getElementById('fp-horario').innerHTML = opcionesCrm(E.horario, '', 'Cualquiera');
+      document.getElementById('fp-genero').innerHTML = opcionesCrm(E.genero, '', 'Sin especificar');
+      document.getElementById('fp-estatus').addEventListener('change', pintarMotivoBaja);
+      activarReferido();
+      catalogosListos = true;
+    }
+    const estrategias = await estrategiasCrm(true);
+    const mapa = Object.fromEntries(estrategias.map(e => [String(e.id), e.nombre]));
+    document.getElementById('fp-estrategia').innerHTML = opcionesCrm(mapa, '', 'Sin registrar');
+  }
+
+  function pintarMotivoBaja() {
+    const baja = document.getElementById('fp-estatus').value === 'baja';
+    document.getElementById('fp-motivo-baja-caja').style.display = baja ? '' : 'none';
+  }
+
+  // ── "Referido por": autocompletar contra /crm/pacientes/buscar ──
+  let referido = null; // { id, nombre } | null
+  let referidoTimer = null;
+
+  function ocultarSugerenciasReferido() {
+    const caja = document.getElementById('fp-referido-sugerencias');
+    caja.classList.add('hidden');
+    caja.innerHTML = '';
+  }
+
+  function activarReferido() {
+    const input = document.getElementById('fp-referido');
+    const caja = document.getElementById('fp-referido-sugerencias');
+    input.addEventListener('input', () => {
+      referido = null; // escribir anula la selección hasta que se elija de la lista
+      clearTimeout(referidoTimer);
+      const q = input.value.trim();
+      if (q.length < 2) { ocultarSugerenciasReferido(); return; }
+      referidoTimer = setTimeout(async () => {
+        try {
+          const r = await API.get('/crm/pacientes/buscar?q=' + encodeURIComponent(q));
+          const lista = (r.pacientes || []).filter(x => !actual || x.id !== actual.id);
+          caja.innerHTML = lista.length
+            ? lista.map(x => `<button type="button" data-id="${esc(x.id)}" data-nombre="${esc(x.nombre)}"
+                  class="block w-full text-left px-3 py-2 text-sm font-body hover:bg-surface-hover cursor-pointer">
+                  ${esc(x.nombre)}${x.telefono ? ` <span class="text-xs text-text-muted">${esc(x.telefono)}</span>` : ''}</button>`).join('')
+            : '<p class="px-3 py-2 text-xs text-text-muted font-body">Sin coincidencias</p>';
+          caja.classList.remove('hidden');
+        } catch { ocultarSugerenciasReferido(); }
+      }, 250);
+    });
+    caja.addEventListener('click', (ev) => {
+      const b = ev.target.closest('button[data-id]');
+      if (!b) return;
+      referido = { id: Number(b.dataset.id), nombre: b.dataset.nombre };
+      input.value = referido.nombre;
+      ocultarSugerenciasReferido();
+    });
+    input.addEventListener('blur', () => setTimeout(ocultarSugerenciasReferido, 150));
+  }
+
+  function textoRecall(p) {
+    if (!p || !p.recall) return 'El recall se calcula desde la última visita.';
+    const vencido = p.recall_vencido ? ' · vencido' : '';
+    return `Próximo recall: ${formatDate(p.recall)}${vencido}`;
+  }
+
   async function cargarConfigExpediente() {
     if (cfgExp) return;
     try {
@@ -176,7 +248,11 @@ const Ficha = (() => {
     const e = ESTATUS[p.estatus_crm] || { texto: p.estatus_crm || '', cls: ESTATUS.baja.cls };
     est.textContent = e.texto;
     est.className = `inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium font-body whitespace-nowrap ${e.cls}`;
-    contacto.textContent = [p.telefono, p.especialista_nombre].filter(Boolean).join(' · ');
+    contacto.textContent = [
+      p.telefono, p.especialista_nombre,
+      p.estrategia_nombre ? `Vía ${p.estrategia_nombre}` : null,
+      p.recall_vencido ? 'Recall vencido' : null,
+    ].filter(Boolean).join(' · ');
   }
 
   function textoEdad(iso) {
@@ -204,6 +280,27 @@ const Ficha = (() => {
     document.getElementById('fp-doctor').value = (p && p.especialista_id) || '';
     document.getElementById('fp-problematico').checked = !!(p && p.es_problematico);
     document.getElementById('fp-notas').value = (p && p.notas_generales) || '';
+    const v = (k) => (p && p[k] != null ? String(p[k]) : '');
+    document.getElementById('fp-motivo-consulta').value = v('motivo_consulta');
+    document.getElementById('fp-prioridad').value = v('prioridad');
+    // Paciente nuevo: recall de limpieza cada 6 meses (solo cuenta después de su primera visita).
+    document.getElementById('fp-intervalo-recall').value = p ? v('intervalo_recall_meses') : '6';
+    document.getElementById('fp-proximo-recall').value = v('proximo_recall');
+    document.getElementById('fp-recall-info').textContent = textoRecall(p);
+    document.getElementById('fp-motivo-baja').value = v('motivo_baja');
+    document.getElementById('fp-estrategia').value = v('estrategia_id');
+    document.getElementById('fp-origen-detalle').value = v('origen_detalle');
+    referido = p && p.referido_por_id ? { id: p.referido_por_id, nombre: p.referido_por_nombre || '' } : null;
+    document.getElementById('fp-referido').value = referido ? referido.nombre : '';
+    ocultarSugerenciasReferido();
+    document.getElementById('fp-primer-contacto').value = v('fecha_primer_contacto');
+    document.getElementById('fp-canal').value = v('canal_preferido');
+    document.getElementById('fp-horario').value = v('horario_preferido');
+    document.getElementById('fp-acepta-marketing').value =
+      p && p.acepta_marketing === true ? 'si' : p && p.acepta_marketing === false ? 'no' : '';
+    document.getElementById('fp-genero').value = v('genero');
+    document.getElementById('fp-colonia').value = v('colonia');
+    pintarMotivoBaja();
     document.getElementById('ficha-tab-actividad').style.display = p ? '' : 'none';
     document.getElementById('fp-btn-eliminar').style.display = p ? '' : 'none';
     FichaActividad.pintar((p && p.timeline) || []);
@@ -216,7 +313,7 @@ const Ficha = (() => {
   // `recarga` = true cuando se vuelve a pedir el mismo paciente tras guardar una
   // acción: se conservan filtro, selección y pestaña. Abrirlo desde fuera reinicia.
   async function abrir(id, recarga = false) {
-    await Promise.all([cargarDoctores(), cargarConfigExpediente()]);
+    await Promise.all([cargarDoctores(), cargarConfigExpediente(), cargarCatalogos()]);
     const p = await API.get(`/crm/pacientes/${id}`);
     const mismo = recarga && !!actual && actual.id === p.id;
     if (!mismo) FichaActividad.reiniciar();
@@ -230,7 +327,7 @@ const Ficha = (() => {
   }
 
   async function abrirNueva() {
-    await Promise.all([cargarDoctores(), cargarConfigExpediente()]);
+    await Promise.all([cargarDoctores(), cargarConfigExpediente(), cargarCatalogos()]);
     actual = null;
     FichaActividad.reiniciar();
     llenar(null);
@@ -263,12 +360,42 @@ const Ficha = (() => {
       especialista_id: Number(document.getElementById('fp-doctor').value) || null,
       es_problematico: document.getElementById('fp-problematico').checked,
       notas_generales: document.getElementById('fp-notas').value.trim() || null,
+      ...camposSeguimiento(),
     };
+  }
+
+  function camposSeguimiento() {
+    const val = (id) => document.getElementById(id).value.trim() || null;
+    const acepta = document.getElementById('fp-acepta-marketing').value;
+    const estatus = document.getElementById('fp-estatus').value;
+    const campos = {
+      motivo_consulta: val('fp-motivo-consulta'),
+      prioridad: val('fp-prioridad'),
+      intervalo_recall_meses: Number(document.getElementById('fp-intervalo-recall').value) || null,
+      proximo_recall: val('fp-proximo-recall'),
+      // El motivo de baja solo aplica a pacientes en baja.
+      motivo_baja: estatus === 'baja' ? val('fp-motivo-baja') : null,
+      estrategia_id: Number(document.getElementById('fp-estrategia').value) || null,
+      origen_detalle: val('fp-origen-detalle'),
+      referido_por_id: referido ? referido.id : null,
+      canal_preferido: val('fp-canal'),
+      horario_preferido: val('fp-horario'),
+      acepta_marketing: acepta === 'si' ? true : acepta === 'no' ? false : null,
+      genero: val('fp-genero'),
+      colonia: val('fp-colonia'),
+    };
+    // Vacío al crear = hoy (lo pone el servidor); vacío al editar no borra la fecha.
+    const primer = val('fp-primer-contacto');
+    if (primer || !actual) campos.fecha_primer_contacto = primer;
+    return campos;
   }
 
   async function guardar() {
     const body = payload();
     if (!body.nombre) { Toast.warning('El nombre es obligatorio'); return; }
+    if (document.getElementById('fp-referido').value.trim() && !referido) {
+      Toast.warning('Elige de la lista al paciente que lo refirió, o deja el campo vacío'); return;
+    }
     const cambio = body.expediente_cambio;
     if (cambio && cambio.modo === 'manual' && !cambio.valor) {
       Toast.warning('Escribe el número de expediente'); return;
@@ -371,6 +498,15 @@ const Ficha = (() => {
     } catch (e) { Toast.error(e.message || 'No se pudo registrar la visita'); }
   }
 
+  // El motivo más probable según la situación del paciente.
+  function motivoSugerido() {
+    if (!actual) return '';
+    if (actual.recall_vencido) return 'recall';
+    if (actual.inactivo) return 'reactivacion';
+    if (actual.estatus_crm === 'prospecto' && !actual.ultima_visita) return 'primera_cita';
+    return '';
+  }
+
   function programarSeguimiento() {
     if (!actual) return;
     abrirAccion('phone', 'Programar seguimiento', `
@@ -378,13 +514,19 @@ const Ficha = (() => {
         <label class="block text-[11px] font-medium text-text-secondary mb-1 font-body">Fecha programada</label>
         <input id="acc-fecha" type="date" class="${INPUT_CLS}" />
       </div>
-      <div>
-        <label class="block text-[11px] font-medium text-text-secondary mb-1 font-body">Tipo</label>
-        <select id="acc-tipo" class="${INPUT_CLS}">
-          <option value="llamada">Llamada</option>
-          <option value="whatsapp">WhatsApp</option>
-          <option value="otro">Otro</option>
-        </select>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[11px] font-medium text-text-secondary mb-1 font-body">Tipo</label>
+          <select id="acc-tipo" class="${INPUT_CLS}">
+            ${opcionesCrm(CRM_ETIQUETAS.tipoSeguimiento, actual.canal_preferido || 'llamada')}
+          </select>
+        </div>
+        <div>
+          <label class="block text-[11px] font-medium text-text-secondary mb-1 font-body">Motivo</label>
+          <select id="acc-motivo-seg" class="${INPUT_CLS}">
+            ${opcionesCrm(CRM_ETIQUETAS.motivoSeguimiento, motivoSugerido(), 'Sin motivo')}
+          </select>
+        </div>
       </div>
       <div>
         <label class="block text-[11px] font-medium text-text-secondary mb-1 font-body">Notas (opcional)</label>
@@ -396,10 +538,11 @@ const Ficha = (() => {
     const fecha = document.getElementById('acc-fecha').value;
     if (!fecha) { Toast.warning('La fecha es obligatoria'); return; }
     const tipo = document.getElementById('acc-tipo').value;
+    const motivo = document.getElementById('acc-motivo-seg').value || null;
     const notas = document.getElementById('acc-notas').value.trim() || null;
     try {
       await API.post(`/crm/pacientes/${actual.id}/seguimientos`,
-                     { tipo, fecha_programada: fecha, notas });
+                     { tipo, motivo, fecha_programada: fecha, notas });
       Toast.success('Seguimiento programado');
       cerrarAccion();
       await abrir(actual.id, true);
@@ -427,8 +570,20 @@ const Ficha = (() => {
   }
 
   async function completarSeguimiento(id) {
+    const res = await Prompt.show({
+      title: 'Completar seguimiento',
+      message: '¿Cómo terminó el contacto? Esto mide qué recupera pacientes.',
+      confirmText: 'Completar',
+      fields: [
+        { name: 'resultado', label: 'Resultado', type: 'select', value: 'agendo',
+          options: Object.entries(CRM_ETIQUETAS.resultado) },
+        { name: 'notas', label: 'Notas (opcional)', type: 'textarea', rows: 2 },
+      ],
+    });
+    if (!res) return;
     try {
-      await API.post(`/crm/seguimientos/${id}/completar`, {});
+      await API.post(`/crm/seguimientos/${id}/completar`,
+                     { resultado: res.resultado || null, notas: (res.notas || '').trim() || null });
       if (actual) await abrir(actual.id, true);
       Kanban.recargar();
     } catch (e) { Toast.error(e.message || 'No se pudo completar'); }

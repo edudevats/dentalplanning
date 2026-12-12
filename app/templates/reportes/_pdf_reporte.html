@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <style>
+    @page {
+      size: letter{% if datos.orientacion == 'landscape' %} landscape{% endif %};
+      margin: 1.6cm;
+      @bottom-right { content: "Página " counter(page) " de " counter(pages); font-size: 8pt; color: #52606d; }
+    }
+    body { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; color: #1f2933; }
+    table { width: 100%; border-collapse: collapse; }
+    td, th { overflow-wrap: anywhere; }
+    .encabezado { border-bottom: 2px solid #0f766e; margin-bottom: 14px; }
+    .encabezado td { vertical-align: top; padding: 0 0 10px; }
+    .logo { max-height: 60px; max-width: 180px; }
+    h1 { font-size: 16pt; margin: 0 0 4px; color: #0f766e; }
+    h2 { font-size: 11pt; margin: 0 0 2px; color: #0f766e; break-after: avoid; }
+    .clinica { font-size: 11pt; font-weight: bold; }
+    .meta { color: #52606d; font-size: 9pt; }
+    .bloque { margin-bottom: 16px; }
+    .sub { color: #52606d; font-size: 9pt; margin-bottom: 6px; }
+    /* Solo la tabla: el div del bloque también lleva la clase `stats`. */
+    table.stats { border-collapse: separate; border-spacing: 6px; width: 100%; table-layout: fixed; }
+    table.stats td { width: 25%; border: 1px solid #99f6e4; background: #f0fdfa; padding: 8px; vertical-align: top; }
+    .stat-label { font-size: 8pt; color: #52606d; }
+    .stat-valor { font-size: 13pt; font-weight: bold; }
+    .stat-sub { font-size: 8pt; color: #52606d; }
+    th { background: #f0fdfa; padding: 6px; font-size: 9pt; border-bottom: 1px solid #99f6e4; }
+    td { padding: 6px; border-bottom: 1px solid #e4e7eb; }
+    thead { display: table-header-group; }
+    tr { break-inside: avoid; }
+    .left { text-align: left; } .right { text-align: right; } .center { text-align: center; }
+    .negativo { color: #b91c1c; background: #fef2f2; }
+    .positivo { color: #047857; }
+    .muted { color: #6b7280; font-style: italic; }
+    .total { font-weight: bold; border-top: 2px solid #1f2933; }
+    .vacio { color: #6b7280; font-style: italic; text-align: center; }
+    .grafica { break-inside: avoid; }
+    .grafica img { width: 100%; max-height: 9cm; object-fit: contain; }
+  </style>
+</head>
+<body>
+  <table class="encabezado">
+    <tr>
+      <td>
+        <div class="clinica">{{ clinica_nombre }}</div>
+        <h1>{{ datos.titulo }}</h1>
+        {% if datos.periodo %}<div class="meta">{{ datos.periodo }}</div>{% endif %}
+        <div class="meta">Generado el {{ generado }}</div>
+      </td>
+      {% if logo %}<td class="right"><img class="logo" src="{{ logo }}" alt=""></td>{% endif %}
+    </tr>
+  </table>
+
+  {% for b in datos.bloques %}
+  <div class="bloque {{ b.tipo }}">
+    {% if b.tipo == 'stats' %}
+      <table class="stats">
+        {% for fila in b['items']|batch(4) %}
+        <tr>
+          {% for it in fila %}
+          <td>
+            <div class="stat-label">{{ it.label }}</div>
+            <div class="stat-valor {{ it.tono }}">{{ it.valor }}</div>
+            {% if it.sub %}<div class="stat-sub">{{ it.sub }}</div>{% endif %}
+          </td>
+          {% endfor %}
+          {% for _ in range(4 - fila|length) %}<td style="border:none;background:none"></td>{% endfor %}
+        </tr>
+        {% endfor %}
+      </table>
+
+    {% elif b.tipo == 'lista' %}
+      <h2>{{ b.titulo }}</h2>
+      {% if b.subtitulo %}<div class="sub">{{ b.subtitulo }}</div>{% endif %}
+      <table>
+        <tbody>
+          {% for f in b.filas %}
+          <tr class="{{ f.tono }}"><td>{{ f.label }}</td><td class="right">{{ f.valor }}</td></tr>
+          {% else %}
+          <tr><td class="vacio" colspan="2">Sin datos</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+
+    {% elif b.tipo == 'tabla' %}
+      <h2>{{ b.titulo }}</h2>
+      {% if b.subtitulo %}<div class="sub">{{ b.subtitulo }}</div>{% endif %}
+      <table>
+        <thead>
+          <tr>{% for c in b.columnas %}<th class="{{ c.align }}">{{ c.label }}</th>{% endfor %}</tr>
+        </thead>
+        <tbody>
+          {% for f in b.filas %}
+          <tr class="{{ f.tono }}">
+            {% for celda in f.celdas %}
+            <td class="{{ b.columnas[loop.index0].align if loop.index0 < b.columnas|length else 'left' }}">{{ celda }}</td>
+            {% endfor %}
+          </tr>
+          {% else %}
+          <tr><td class="vacio" colspan="{{ b.columnas|length }}">Sin datos</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+
+    {% elif b.tipo == 'grafica' %}
+      <h2>{{ b.titulo }}</h2>
+      <img src="{{ b.imagen }}" alt="{{ b.titulo }}">
+    {% endif %}
+  </div>
+  {% endfor %}
+</body>
+</html>

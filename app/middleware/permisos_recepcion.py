@@ -85,6 +85,10 @@ BLOQUES = {
             ("POST", r"/api/v1/crm/sugerencias-edr/vincular"),
             ("GET", r"/api/v1/crm/resumen"),
             ("GET", r"/api/v1/crm/config"),
+            # Reporte de marketing: conteos sí; los montos los oculta el propio
+            # endpoint si no tiene el bloque de ingresos. Inversiones: solo admin
+            # (el endpoint lo revisa aunque se llegue por un extra).
+            ("GET", r"/api/v1/crm/marketing"),
             # Odontograma: recepción ve, asigna y marca realizado lo que dicta
             # el doctor. Corregir, desasignar y cambiar estado son del admin.
             ("GET", r"/api/v1/crm/pacientes/\d+/odontograma"),

@@ -40,6 +40,26 @@
     <p class="text-xs text-text-muted font-body">Se pueden agregar letras en cualquier momento; una letra en uso no se puede quitar y el formato no cambia una vez que hay expedientes.</p>
   </div>
 
+  <div class="bg-surface rounded-xl border border-border shadow-sm">
+    <div class="px-5 py-3 border-b border-border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+      <div>
+        <h2 class="text-sm font-semibold font-heading text-text-primary">Recall: pacientes que deben volver</h2>
+        <p class="text-xs text-text-muted font-body">Según el intervalo de recall de cada paciente y su última visita.</p>
+      </div>
+      <label class="inline-flex items-center gap-2 text-xs font-body text-text-secondary">
+        Próximos
+        <select id="recall-dias" onchange="cargarRecall()"
+                class="rounded-lg border border-border px-2 py-1 text-xs bg-surface">
+          <option value="0">vencidos</option>
+          <option value="7">7 días</option>
+          <option value="30" selected>30 días</option>
+          <option value="60">60 días</option>
+        </select>
+      </label>
+    </div>
+    <div id="lista-recall" class="p-4 grid grid-cols-1 lg:grid-cols-2 gap-2"></div>
+  </div>
+
   <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
     <div class="bg-surface rounded-xl border border-border shadow-sm">
       <div class="px-5 py-3 border-b border-border">
@@ -153,28 +173,66 @@ async function cargarInactivos() {
   } catch (e) { Toast.error('No se pudieron cargar los pacientes inactivos'); }
 }
 
-async function crearSeguimiento(pacienteId) {
+async function cargarRecall() {
+  const dias = document.getElementById('recall-dias').value;
+  const cont = document.getElementById('lista-recall');
+  try {
+    const data = await API.get(`/crm/pacientes?recall=${encodeURIComponent(dias)}`);
+    if (!data.pacientes.length) {
+      cont.innerHTML = '<p class="text-sm text-text-muted font-body">Nadie tiene recall en ese rango. Define el intervalo de recall en la ficha de cada paciente.</p>';
+      return;
+    }
+    cont.innerHTML = data.pacientes.map(p => {
+      const canal = p.canal_preferido ? CRM_ETIQUETAS.canal[p.canal_preferido] : null;
+      const meta = [
+        `Recall: ${formatDate(p.recall)}`,
+        p.ultima_visita ? `última visita ${formatDate(p.ultima_visita)}` : null,
+        canal ? `prefiere ${canal}` : null,
+      ].filter(Boolean).join(' · ');
+      return `
+      <div class="flex items-center gap-3 rounded-lg border border-border p-3">
+        <div class="flex-1 min-w-0">
+          <p class="text-sm font-semibold font-body text-text-primary">${esc(p.nombre)}
+            ${p.recall_vencido ? '<span class="ml-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-sky-100 text-sky-700">VENCIDO</span>' : ''}</p>
+          <p class="text-xs text-text-muted">${esc(meta)}${p.telefono ? ' · 📞 ' + esc(p.telefono) : ''}</p>
+          ${p.acepta_marketing === false ? '<p class="text-[11px] text-amber-700">No desea recibir promociones</p>' : ''}
+        </div>
+        <button onclick="crearSeguimiento(${Number(p.id)}, 'recall', '${esc(p.canal_preferido || 'llamada')}')"
+                class="rounded-lg border border-border hover:bg-surface-hover px-3 py-1.5 text-xs font-medium cursor-pointer whitespace-nowrap">
+          Programar contacto
+        </button>
+      </div>`;
+    }).join('');
+  } catch (e) { Toast.error('No se pudo cargar el recall'); }
+}
+
+async function crearSeguimiento(pacienteId, motivo = 'reactivacion', tipo = 'llamada') {
+  const nota = motivo === 'recall'
+    ? 'Recall: toca su revisión periódica'
+    : 'Reactivación: paciente inactivo';
   const res = await Prompt.show({
     title: 'Programar seguimiento',
     confirmText: 'Programar',
     fields: [
       { name: 'fecha', label: 'Fecha del seguimiento', type: 'date', value: hoyISO, required: true },
-      { name: 'tipo', label: 'Tipo', type: 'select', value: 'llamada',
-        options: [['llamada', 'Llamada'], ['whatsapp', 'WhatsApp'], ['otro', 'Otro']] },
-      { name: 'notas', label: 'Notas', type: 'textarea', value: 'Reactivación: paciente inactivo' },
+      { name: 'tipo', label: 'Tipo', type: 'select', value: tipo,
+        options: Object.entries(CRM_ETIQUETAS.tipoSeguimiento) },
+      { name: 'motivo', label: 'Motivo', type: 'select', value: motivo,
+        options: Object.entries(CRM_ETIQUETAS.motivoSeguimiento) },
+      { name: 'notas', label: 'Notas', type: 'textarea', value: nota },
     ],
   });
   if (!res) return;
   try {
     await API.post(`/crm/pacientes/${pacienteId}/seguimientos`,
-                   { tipo: res.tipo, fecha_programada: res.fecha,
+                   { tipo: res.tipo, motivo: res.motivo || null, fecha_programada: res.fecha,
                      notas: res.notas || null });
     Toast.success('Seguimiento programado');
     cargarTodo();
   } catch (e) { Toast.error(e.message || 'No se pudo programar'); }
 }
 
-function cargarTodo() { cargarSeguimientos(); cargarInactivos(); }
+function cargarTodo() { cargarSeguimientos(); cargarInactivos(); cargarRecall(); }
 document.addEventListener('DOMContentLoaded', () => { cargarConfig(); cargarTodo(); });
 </script>
 {% endblock %}

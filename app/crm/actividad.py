@@ -113,6 +113,7 @@ def timeline(p, ver_montos):
             "autor": autores.get(s.created_by),
             "completado": s.completado, "ingreso_id": None,
             "tipo_seguimiento": s.tipo, "notas": s.notas,
+            "motivo_seguimiento": s.motivo, "resultado": s.resultado,
             "fecha_completado": _iso(s.fecha_completado),
             "cobrada": None, "total": None,
         })

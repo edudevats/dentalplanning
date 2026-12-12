@@ -1,6 +1,7 @@
-from datetime import date
+from datetime import date, timedelta
 from flask import Blueprint, request, jsonify, g
 from sqlalchemy import func, or_
+from sqlalchemy.orm import joinedload
 from app.extensions import db
 from app.middleware.tenant import require_auth, require_role
 from app.crm.models import (
@@ -9,8 +10,9 @@ from app.crm.models import (
 from app.crm.schemas import (
     PacienteSchema, VisitaSchema, SeguimientoSchema, NotaSchema, CrmConfigSchema,
     AsignarSchema, CorregirAsignacionSchema, EstadoDienteSchema, RealizarSchema,
+    CompletarSeguimientoSchema, InversionSchema,
 )
-from app.crm import services, odontograma, expediente, actividad
+from app.crm import services, odontograma, expediente, actividad, marketing
 from app.crm.services import CrmError, CrmNotFound, CrmForbidden
 
 crm_bp = Blueprint("crm", __name__, url_prefix="/api/v1/crm")
@@ -36,6 +38,11 @@ def _crm_error(e):
 def _dump_paciente(p, ultima_visita=None, siguiente_seguimiento=None, corte=None):
     data = PacienteSchema().dump(p)
     data["especialista_nombre"] = p.especialista.nombre if p.especialista else None
+    data["estrategia_nombre"] = p.estrategia.nombre if p.estrategia else None
+    data["referido_por_nombre"] = p.referido_por.nombre if p.referido_por else None
+    recall = services.recall_de(p, ultima_visita)
+    data["recall"] = recall.isoformat() if recall else None
+    data["recall_vencido"] = services.recall_vencido(p, recall)
     data["ultima_visita"] = ultima_visita.isoformat() if ultima_visita else None
     data["siguiente_seguimiento"] = (
         siguiente_seguimiento.isoformat() if siguiente_seguimiento else None
@@ -67,6 +74,9 @@ def _query_listado(tenant_id):
         Paciente, ult.c.ultima_visita, sig.c.siguiente
     ).outerjoin(ult, ult.c.pid == Paciente.id
     ).outerjoin(sig, sig.c.pid == Paciente.id
+    ).options(
+        joinedload(Paciente.especialista), joinedload(Paciente.estrategia),
+        joinedload(Paciente.referido_por),
     ).filter(Paciente.tenant_id == tenant_id, Paciente.eliminado.is_(False))
 
 
@@ -107,16 +117,31 @@ def listar_pacientes():
     especialista_id = request.args.get("especialista_id", type=int)
     if especialista_id:
         q = q.filter(Paciente.especialista_id == especialista_id)
+    estrategia = request.args.get("estrategia_id")
+    if estrategia == "sin":
+        q = q.filter(Paciente.estrategia_id.is_(None))
+    elif estrategia and estrategia.isdigit():
+        q = q.filter(Paciente.estrategia_id == int(estrategia))
 
     filas = q.order_by(Paciente.nombre).all()
 
     solo_inactivos = request.args.get("inactivos") == "true"
+    # ?recall=30 → pacientes cuyo recall vence en los próximos 30 días o ya venció.
+    dias_recall = request.args.get("recall", type=int)
+    limite_recall = date.today() + timedelta(days=dias_recall) if dias_recall is not None else None
     resultado = []
     for p, ultima, siguiente in filas:
         data = _dump_paciente(p, ultima, siguiente, corte)
         if solo_inactivos and not data["inactivo"]:
             continue
+        if limite_recall is not None and not (
+            data["recall"] and p.estatus_crm in ("activo", "alta")
+            and data["recall"] <= limite_recall.isoformat()
+        ):
+            continue
         resultado.append(data)
+    if limite_recall is not None:
+        resultado.sort(key=lambda d: d["recall"])
 
     return jsonify({"pacientes": resultado, "total": len(resultado)})
 
@@ -243,6 +268,7 @@ def agregar_seguimiento(paciente_id):
     s = services.agregar_seguimiento(
         g.tenant_id, paciente_id, data["tipo"], data["fecha_programada"],
         notas=data.get("notas"), usuario_id=g.current_user.id,
+        motivo=data.get("motivo"),
     )
     return jsonify(SeguimientoSchema().dump(s)), 201
 
@@ -251,7 +277,11 @@ def agregar_seguimiento(paciente_id):
 @require_auth
 @require_role("admin", "editor", "recepcionista")
 def completar_seguimiento(seguimiento_id):
-    s = services.completar_seguimiento(g.tenant_id, seguimiento_id)
+    data = CompletarSeguimientoSchema().load(request.get_json(silent=True) or {})
+    s = services.completar_seguimiento(
+        g.tenant_id, seguimiento_id,
+        resultado=data.get("resultado"), notas=data.get("notas"),
+    )
     return jsonify(SeguimientoSchema().dump(s))
 
 
@@ -280,9 +310,12 @@ def resumen():
         por_estatus[estatus] = n
 
     inactivos = 0
+    recall_pendientes = 0
     for p, ultima, _sig in _query_listado(g.tenant_id).all():
         if p.estatus_crm in ("activo", "alta") and (ultima is None or ultima < corte):
             inactivos += 1
+        if services.recall_vencido(p, services.recall_de(p, ultima)):
+            recall_pendientes += 1
 
     hoy = date.today()
     base_seg = PacienteSeguimiento.query.join(
@@ -302,6 +335,7 @@ def resumen():
     return jsonify({
         "por_estatus": por_estatus,
         "inactivos": inactivos,
+        "recall_pendientes": recall_pendientes,
         "seguimientos_hoy": seguimientos_hoy,
         "seguimientos_vencidos": seguimientos_vencidos,
     })
@@ -386,6 +420,53 @@ def vincular_sugerencia():
         g.tenant_id, nombre, usuario_id=g.current_user.id
     )
     return jsonify(resultado)
+
+
+# ── Estrategia de marketing ──────────────────────────────────────────────────
+
+@crm_bp.route("/marketing", methods=["GET"])
+@require_auth
+def reporte_marketing():
+    desde, hasta = marketing.periodo(request.args.get("desde"), request.args.get("hasta"))
+    ver_montos = actividad.usuario_ve_montos(g.current_user)
+    return jsonify(marketing.reporte(g.tenant_id, desde, hasta, ver_montos))
+
+
+@crm_bp.route("/marketing/inversiones", methods=["GET"])
+@require_auth
+def listar_inversiones():
+    if not actividad.usuario_ve_montos(g.current_user):
+        return jsonify({"error": "No tienes acceso a montos"}), 403
+    desde, hasta = marketing.periodo(request.args.get("desde"), request.args.get("hasta"))
+    return jsonify({"inversiones": marketing.listar_inversiones(g.tenant_id, desde, hasta)})
+
+
+def _solo_admin_marketing():
+    """La inversión es dinero: solo el admin la captura o borra.
+
+    Explícito y no con require_role, que deja pasar siempre al asistente.
+    """
+    if not expediente.es_admin(g.current_user):
+        return jsonify({"error": "Solo el administrador registra la inversión de marketing"}), 403
+    return None
+
+
+@crm_bp.route("/marketing/inversiones", methods=["PUT"])
+@require_auth
+def guardar_inversion():
+    if (r := _solo_admin_marketing()):
+        return r
+    data = InversionSchema().load(request.get_json() or {})
+    return jsonify(marketing.guardar_inversion(g.tenant_id, data, usuario_id=g.current_user.id))
+
+
+@crm_bp.route("/marketing/inversiones/<int:inversion_id>", methods=["DELETE"])
+@require_auth
+def eliminar_inversion(inversion_id):
+    if (r := _solo_admin_marketing()):
+        return r
+    marketing.eliminar_inversion(g.tenant_id, inversion_id)
+    return jsonify({"message": "Inversión eliminada"})
 
 
 # ── Odontograma ──────────────────────────────────────────────────────────────

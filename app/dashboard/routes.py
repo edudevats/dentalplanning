@@ -1,8 +1,12 @@
 from datetime import date
-from flask import Blueprint, request, jsonify, g
+from io import BytesIO
+
+from flask import Blueprint, request, jsonify, g, send_file
+from marshmallow import ValidationError
 from sqlalchemy import extract, func
 from sqlalchemy.orm import joinedload
 from app.extensions import db
+from app.auth.models import Tenant
 from app.middleware.tenant import require_auth
 from app.edr.models import Ingreso, GastoOperativo, PagoDoctor
 from app.tratamientos.models import Tratamiento
@@ -568,3 +572,48 @@ def tratamientos_realizados():
         "tratamientos": result,
         "total_general": round(sum(r["ingreso"] for r in result), 2),
     })
+
+
+# Tope del cuerpo del POST del PDF (las gráficas viajan como imágenes base64)
+MAX_BYTES_REPORTE_PDF = 20 * 1024 * 1024
+
+
+@dashboard_bp.route("/reportes/pdf", methods=["POST"])
+@require_auth
+def reporte_pdf():
+    """Genera el PDF de un reporte a partir del contenido ya renderizado en pantalla."""
+    from app.dashboard.pdf import pdf_reporte, nombre_archivo_reporte
+    from app.dashboard.schemas import ReportePdfSchema
+
+    # Se rechaza por tamaño antes de parsear el JSON
+    if request.content_length and request.content_length > MAX_BYTES_REPORTE_PDF:
+        return jsonify({"error": "El reporte es demasiado grande"}), 413
+
+    json_body = request.get_json(silent=True)
+    if not isinstance(json_body, dict):
+        return jsonify({"error": "Se esperaba un cuerpo JSON con el reporte"}), 400
+
+    try:
+        datos = ReportePdfSchema().load(json_body)
+    except ValidationError as err:
+        return jsonify({"error": "Datos del reporte inválidos",
+                        "detalles": err.messages}), 400
+
+    # Encabezado (clínica): el propio, salvo superadmin en modo mentoría. El
+    # override de require_auth solo aplica a GET, así que se resuelve aquí.
+    tenant_id = g.tenant_id
+    if g.current_user.is_superuser:
+        override = request.args.get("as_tenant", "")
+        if override and override.isascii() and override.isdigit():
+            if db.session.get(Tenant, int(override)) is None:
+                return jsonify({"error": "Clínica no encontrada"}), 404
+            tenant_id = int(override)
+
+    contenido = pdf_reporte(datos, tenant_id)
+    return send_file(
+        BytesIO(contenido),
+        mimetype="application/pdf",
+        as_attachment=True,
+        download_name=nombre_archivo_reporte(datos["titulo"], datos["periodo"]),
+        max_age=0,
+    )

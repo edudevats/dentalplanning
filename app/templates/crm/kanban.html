@@ -11,6 +11,11 @@
               class="rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface outline-none min-h-[38px] w-44">
         <option value="">Todos los doctores</option>
       </select>
+      <select id="kb-origen" aria-label="Filtrar por origen"
+              class="rounded-lg border border-border px-3 py-2 text-sm font-body bg-surface outline-none min-h-[38px] w-44">
+        <option value="">Todos los orígenes</option>
+        <option value="sin">Sin origen registrado</option>
+      </select>
       <label class="inline-flex items-center gap-2 text-sm font-body text-text-secondary cursor-pointer">
         <input id="kb-solo-inactivos" type="checkbox" class="rounded border-border" />
         Solo inactivos
@@ -22,7 +27,7 @@
     </div>
   </div>
 
-  <div id="kb-resumen" class="grid grid-cols-2 sm:grid-cols-4 gap-4"></div>
+  <div id="kb-resumen" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4"></div>
 
   <div id="kb-tablero" class="flex gap-4 overflow-x-auto pb-4 items-start"></div>
 </div>
