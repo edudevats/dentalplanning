@@ -113,9 +113,9 @@ def _conceptos_fuente(tenant_id, paciente_id):
 
 def _ids_ingresos_abono(tenant_id):
     """Ingresos que son abonos de un plan: dinero, no tratamientos."""
-    from app.cobranza.models import Pago
-    return db.session.query(Pago.ingreso_id).filter(
-        Pago.tenant_id == tenant_id, Pago.ingreso_id.isnot(None),
+    from app.cobranza.models import CobranzaPagoIngreso
+    return db.session.query(CobranzaPagoIngreso.ingreso_id).filter(
+        CobranzaPagoIngreso.tenant_id == tenant_id,
     )
 
 
@@ -187,10 +187,50 @@ def estado_efectivo(numero, denticion, estados):
     return fila.estado if fila else estado_por_defecto(numero, denticion)
 
 
-def dump_asignacion(t):
+ESTATUS_COT_EDITABLE = ("borrador", "enviada")
+# Prioridad para pintar un diente con varios tratamientos (historial no pinta).
+PRIORIDAD_ESTADO = {"espera": 1, "aprobado": 2, "realizado": 3}
+
+MSG_EDITA_COTIZACION = "Edita la cotización para cambiar sus piezas"
+MSG_POR_PIEZA_NO_QUITAR = (
+    "Esta pieza es parte de un tratamiento por pieza; corrígela en lugar de quitarla"
+)
+MSG_SOLO_APROBADO = "Solo se marca realizado un tratamiento aprobado"
+
+
+def _cotizacion_de(t):
+    return t.concepto.cotizacion if t.cotizacion_concepto_id and t.concepto else None
+
+
+def estado_asignacion(t, hoy=None):
+    """Estado que ve el usuario, derivado del estatus de la pieza y de su
+    cotización (spec §5.3): espera, aprobado, realizado o historial."""
+    if t.estatus == "realizado":
+        return "realizado"
+    cot = _cotizacion_de(t)
+    if cot is None:
+        # Planeado sin cotización (ningún flujo actual lo crea): se trata como
+        # el "planeado" de siempre.
+        return "aprobado"
+    if cot.estatus in ESTATUS_COT_FUENTE:
+        return "aprobado"
+    if cot.estatus in ESTATUS_COT_EDITABLE:
+        from app.cobranza.services import esta_vencida
+        return "historial" if esta_vencida(cot, hoy) else "espera"
+    return "historial"
+
+
+def estado_pintado(asignaciones):
+    """El estado más avanzado entre las asignaciones vigentes de un diente."""
+    vigentes = [a["estado"] for a in asignaciones if a["estado"] in PRIORIDAD_ESTADO]
+    return max(vigentes, key=PRIORIDAD_ESTADO.get) if vigentes else None
+
+
+def dump_asignacion(t, hoy=None):
+    cot = _cotizacion_de(t)
     if t.cotizacion_concepto_id:
         origen_tipo = "concepto"
-        origen = t.concepto.cotizacion.folio if t.concepto else None
+        origen = cot.folio if cot else None
     elif t.ingreso_id:
         origen_tipo, origen = "ingreso", "Ingreso"
     else:
@@ -206,6 +246,14 @@ def dump_asignacion(t):
         "origen_tipo": origen_tipo,
         "origen": origen,
         "origen_eliminado": bool(t.origen_eliminado),
+        "estado": estado_asignacion(t, hoy),
+        "cotizacion_id": cot.id if cot else None,
+        "cotizacion_estatus": cot.estatus if cot else None,
+        # Pieza de un concepto por pieza: no se puede quitar (rompería
+        # cantidad = número de piezas), solo corregir. Ver `desasignar`.
+        "concepto_por_pieza": bool(
+            t.cotizacion_concepto_id and t.concepto and t.concepto.por_pieza
+        ),
     }
 
 
@@ -222,7 +270,7 @@ def obtener_odontograma(tenant_id, paciente_id, hoy=None):
         .all()
     )
     for t in asignaciones:
-        por_diente.setdefault(t.numero, []).append(dump_asignacion(t))
+        por_diente.setdefault(t.numero, []).append(dump_asignacion(t, hoy))
 
     return {
         "paciente": {
@@ -238,6 +286,7 @@ def obtener_odontograma(tenant_id, paciente_id, hoy=None):
                 "temporal": n in TEMPORALES,
                 "estado": estado_efectivo(n, denticion, estados),
                 "tratamientos": por_diente.get(n, []),
+                "estado_pintado": estado_pintado(por_diente.get(n, [])),
             }
             for n in dientes_visibles(denticion)
         ],
@@ -273,20 +322,24 @@ def _cargar_origen(tenant_id, paciente_id, origen_tipo, origen_id):
              .with_for_update().first())
         if not c or c.cotizacion.paciente_id != paciente_id:
             raise CrmNotFound("Tratamiento no encontrado para este paciente")
+        if c.cotizacion.estatus in ESTATUS_COT_EDITABLE:
+            raise OdontogramaError(MSG_EDITA_COTIZACION)
         if c.cotizacion.estatus not in ESTATUS_COT_FUENTE:
             raise OdontogramaError(
                 "Solo se asignan tratamientos de cotizaciones aprobadas o liquidadas"
             )
         return c, _unidades_concepto(c), DienteTratamiento.cotizacion_concepto_id
     if origen_tipo == "ingreso":
-        from app.cobranza.models import Pago
+        from app.cobranza.models import CobranzaPagoIngreso
         from app.edr.models import Ingreso
         i = (Ingreso.query
              .filter_by(id=origen_id, tenant_id=tenant_id)
              .with_for_update().first())
         if not i or i.paciente_id != paciente_id:
             raise CrmNotFound("Tratamiento no encontrado para este paciente")
-        if Pago.query.filter_by(tenant_id=tenant_id, ingreso_id=i.id).first():
+        if CobranzaPagoIngreso.query.filter_by(
+            tenant_id=tenant_id, ingreso_id=i.id,
+        ).first():
             raise OdontogramaError("Este ingreso es un abono de plan, no un tratamiento")
         if i.tratamiento_id is None:
             raise OdontogramaError("Este ingreso no tiene un tratamiento del catálogo")
@@ -300,7 +353,10 @@ def _nueva_asignacion(tenant_id, user_id, paciente_id, origen_tipo, origen, nume
     if origen_tipo == "concepto":
         return DienteTratamiento(
             **comun, estatus="planeado", descripcion=origen.descripcion,
-            especialista_id=origen.cotizacion.especialista_id,
+            # El doctor del concepto (spec §5.3); la cabecera sólo como
+            # respaldo para conceptos heredados sin doctor.
+            especialista_id=(origen.especialista_id
+                             or origen.cotizacion.especialista_id),
             cotizacion_concepto_id=origen.id,
         )
     return DienteTratamiento(
@@ -390,14 +446,27 @@ def marcar_realizado(tenant_id, user_id, paciente_id, asignacion_id, fecha=None)
     t = _asignacion(tenant_id, paciente_id, asignacion_id)
     if t.estatus != "planeado":
         raise OdontogramaError("Este tratamiento ya está realizado")
+    if _cotizacion_de(t) is not None and estado_asignacion(t) != "aprobado":
+        raise OdontogramaError(MSG_SOLO_APROBADO)
     t.estatus = "realizado"
     t.fecha_realizado = fecha or date.today()
     _commit()
     return t
 
 
+def _bloquear_si_cotizacion_editable(t):
+    """Las piezas de una cotización sin aprobar se cambian editando la
+    cotización (así el PDF nunca discrepa de lo cotizado). Solo aplica a las
+    operaciones directas del odontograma; el servicio de cotización usa sus
+    propios ganchos (`reemplazar_dientes_de_cotizacion`)."""
+    cot = _cotizacion_de(t)
+    if cot is not None and cot.estatus in ESTATUS_COT_EDITABLE:
+        raise OdontogramaError(MSG_EDITA_COTIZACION)
+
+
 def corregir_asignacion(tenant_id, user_id, paciente_id, asignacion_id, data, hoy=None):
     t = _asignacion(tenant_id, paciente_id, asignacion_id)
+    _bloquear_si_cotizacion_editable(t)
     if "numero" in data and data["numero"] != t.numero:
         p = _paciente(tenant_id, paciente_id)
         numero = data["numero"]
@@ -423,6 +492,11 @@ def corregir_asignacion(tenant_id, user_id, paciente_id, asignacion_id, data, ho
 
 def desasignar(tenant_id, user_id, paciente_id, asignacion_id):
     t = _asignacion(tenant_id, paciente_id, asignacion_id)
+    _bloquear_si_cotizacion_editable(t)
+    cot = _cotizacion_de(t)
+    if cot is not None and t.concepto.por_pieza and cot.estatus in ESTATUS_COT_FUENTE:
+        # Quitarla rompería cantidad = número de piezas del concepto.
+        raise OdontogramaError(MSG_POR_PIEZA_NO_QUITAR)
     db.session.delete(t)
     _commit()
 
@@ -482,12 +556,89 @@ def al_eliminar_origen_cotizacion(tenant_id, cotizacion):
     db.session.flush()
 
 
+def validar_dientes_concepto(tenant_id, paciente_id, dientes, hoy=None):
+    """Valida las piezas elegidas para un concepto de cotización.
+
+    Mismas reglas que asignar a mano (FDI, dentición del paciente, diente
+    presente, caras válidas) y sin repetidos dentro del concepto. No mira las
+    asignaciones existentes: un diente puede llevar varios tratamientos y
+    aparecer en varias cotizaciones. Devuelve [(numero, caras_normalizadas)].
+    """
+    if not dientes:
+        return []
+    p = _paciente(tenant_id, paciente_id)
+    numeros = [d["numero"] for d in dientes]
+    if len(set(numeros)) != len(numeros):
+        raise OdontogramaError("Un diente aparece repetido")
+    denticion = denticion_por_edad(p.fecha_nacimiento, hoy)
+    estados = _estados(tenant_id, p.id)
+    validados = []
+    for d in dientes:
+        _validar_asignable(d["numero"], denticion, estados)
+        validados.append((d["numero"], normalizar_caras(d.get("caras"))))
+    return validados
+
+
+def reemplazar_dientes_de_cotizacion(tenant_id, cotizacion):
+    """Antes de reconstruir los conceptos de una cotización no aprobada se
+    borran sus piezas; el llamador crea las nuevas. Debe correr ANTES de
+    borrar los conceptos: la FK es SET NULL y dejaría filas huérfanas.
+
+    Una cotización no aprobada no puede tener piezas realizadas (marcar
+    realizado exige plan aprobado); si alguna apareciera se conserva como en
+    `al_eliminar_origen_cotizacion`, nunca se borra historia clínica.
+    """
+    al_eliminar_origen_cotizacion(tenant_id, cotizacion)
+
+
+def crear_dientes_de_concepto(tenant_id, user_id, concepto, dientes_validados):
+    """Crea las piezas `planeado` de un concepto ya insertado (con id). El
+    doctor es el del concepto, no el de la cabecera."""
+    nuevas = [
+        DienteTratamiento(
+            tenant_id=tenant_id,
+            paciente_id=concepto.cotizacion.paciente_id,
+            numero=numero,
+            caras=caras,
+            estatus="planeado",
+            descripcion=concepto.descripcion,
+            tratamiento_id=concepto.tratamiento_id,
+            especialista_id=concepto.especialista_id,
+            cotizacion_concepto_id=concepto.id,
+            usuario_id=user_id,
+        )
+        for numero, caras in dientes_validados
+    ]
+    db.session.add_all(nuevas)
+    db.session.flush()
+    return nuevas
+
+
+def dientes_por_concepto(tenant_id, concepto_ids):
+    """{concepto_id: [{numero, caras}]} ordenado por número, para la API."""
+    if not concepto_ids:
+        return {}
+    filas = (
+        DienteTratamiento.query
+        .filter(
+            DienteTratamiento.tenant_id == tenant_id,
+            DienteTratamiento.cotizacion_concepto_id.in_(concepto_ids),
+        )
+        .order_by(DienteTratamiento.numero, DienteTratamiento.id)
+        .all()
+    )
+    salida = {}
+    for t in filas:
+        salida.setdefault(t.cotizacion_concepto_id, []).append(
+            {"numero": t.numero, "caras": caras_lista(t.caras)},
+        )
+    return salida
+
+
 def al_cancelar_cotizacion(tenant_id, cotizacion):
-    """Un plan cancelado ya no se hará: fuera lo planeado. Lo realizado sigue
-    ligado porque el concepto sigue existiendo."""
-    for t in _de_conceptos(tenant_id, cotizacion):
-        if t.estatus == "planeado":
-            db.session.delete(t)
+    """Un plan cancelado conserva sus piezas (spec §6.3): las planeadas pasan
+    a "historial" por derivación y las realizadas siguen ligadas al concepto.
+    El gancho se queda para no tocar a cobranza si vuelve a hacer falta."""
     db.session.flush()
 
 

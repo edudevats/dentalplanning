@@ -115,7 +115,14 @@ function actionBtn(iconName, title, colorCls, onClick) {
 
 function buildColumns() {
   return [
-    { key: 'nombre', label: 'Nombre', render: v => domEl('span', 'font-medium text-text-primary', v) },
+    { key: 'nombre', label: 'Nombre', render: (v, row) => {
+      const wrap = domEl('span', 'font-medium text-text-primary', v);
+      if (row.por_pieza) {
+        const tag = domEl('span', 'ml-2 inline-flex items-center rounded-full bg-primary-50 text-primary-700 px-2 py-0.5 text-xs font-medium', 'Por pieza');
+        wrap.appendChild(tag);
+      }
+      return wrap;
+    } },
     { key: 'precio_paciente', label: 'Precio Paciente', align: 'right', render: v => domEl('span', 'tabular-nums', fmt(v)) },
     { key: 'calculos', label: 'Costo Total', align: 'right',
       render: (_, row) => domEl('span', 'tabular-nums', fmt(row.calculos?.costo_tratamiento)) },

@@ -86,6 +86,17 @@ def _dump(cotizacion, *, detallado=False):
     ultima = services.ultima_fecha_pago(cotizacion)
     data["ultima_fecha_pago"] = ultima.isoformat() if ultima else None
     data["sin_pagos_recientes"] = services.sin_pagos_recientes(cotizacion)
+    data["doctores"] = [
+        {
+            "id": b.id,
+            "especialista_id": b.especialista_id,
+            "especialista_nombre": b.especialista.nombre if b.especialista else None,
+            "monto_asignado": b.monto_asignado,
+            "comision_total": b.comision_total,
+            "orden": b.orden,
+        }
+        for b in cotizacion.doctores
+    ]
     if cotizacion.estatus == "aprobada":
         referencia = (
             ultima
@@ -98,6 +109,12 @@ def _dump(cotizacion, *, detallado=False):
     else:
         data["dias_sin_pago"] = None
     if detallado:
+        from app.crm.odontograma import dientes_por_concepto
+        por_concepto = dientes_por_concepto(
+            cotizacion.tenant_id, [c.id for c in cotizacion.conceptos],
+        )
+        for fila in data["conceptos"]:
+            fila["dientes"] = por_concepto.get(fila["id"], [])
         # `fecha_vencimiento` es la fecha programada y no se mueve al pagar;
         # se acompaña de la fecha real de los abonos que cubrieron la fila
         # para que la UI pueda distinguirlas en vez de rotular ambas "Fecha".
@@ -186,7 +203,7 @@ def crear_cotizacion():
 def actualizar_cotizacion(cotizacion_id):
     data = CotizacionSchema().load(request.get_json() or {})
     cotizacion = services.actualizar_cotizacion(
-        g.tenant_id, cotizacion_id, data,
+        g.tenant_id, cotizacion_id, data, user_id=g.current_user.id,
     )
     return jsonify(_dump(cotizacion, detallado=True))
 
@@ -429,6 +446,7 @@ def reasignar_especialista(cotizacion_id):
     data = ReasignarEspecialistaSchema().load(request.get_json() or {})
     cotizacion = services.reasignar_especialista(
         g.tenant_id, g.current_user.id, cotizacion_id, data["especialista_id"],
+        cotizacion_doctor_id=data["cotizacion_doctor_id"],
     )
     return jsonify(_dump(cotizacion, detallado=True))
 

@@ -61,6 +61,32 @@ def _contexto_clinica(cot):
     return {**contexto_clinica_tenant(cot.tenant_id), "sucursal": sucursal}
 
 
+def piezas_texto(concepto):
+    """Piezas del concepto: "16 (O,D), 17"; "" si no tiene dientes."""
+    from app.crm.odontograma import dientes_por_concepto
+    dientes = dientes_por_concepto(
+        concepto.tenant_id, [concepto.id],
+    ).get(concepto.id, [])
+    return ", ".join(
+        f"{d['numero']} ({','.join(d['caras'])})" if d["caras"]
+        else str(d["numero"])
+        for d in dientes
+    )
+
+
+def doctores_texto(cot):
+    """Doctores únicos de los conceptos, en orden; si ninguno tiene, el de
+    la cabecera."""
+    nombres = []
+    for c in cot.conceptos:
+        nombre = c.especialista.nombre if c.especialista else None
+        if nombre and nombre not in nombres:
+            nombres.append(nombre)
+    if not nombres and cot.especialista:
+        nombres.append(cot.especialista.nombre)
+    return ", ".join(nombres)
+
+
 def _render_pdf(plantilla, **contexto):
     import weasyprint
     html = render_template(plantilla, **contexto)

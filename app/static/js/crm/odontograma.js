@@ -5,16 +5,16 @@ const Odonto = (() => {
   const root = document.getElementById('odo-root');
   const PID = Number(root.dataset.pacienteId);
   const URL_BASE = `/crm/pacientes/${PID}/odontograma`;
-  const NS = 'http://www.w3.org/2000/svg';
-  const CX = 340;
-  const CARAS = ['O', 'M', 'D', 'V', 'L'];
+  const { CARAS, AUSENTES, etiquetaCara } = window.Arcadas;
   const ESTADOS = ['presente', 'ausente', 'extraido', 'exfoliado', 'no_erupcionado'];
-  const AUSENTES = ['ausente', 'extraido', 'exfoliado'];
-
-  const PERM_SUP = [18, 17, 16, 15, 14, 13, 12, 11, 21, 22, 23, 24, 25, 26, 27, 28];
-  const PERM_INF = [48, 47, 46, 45, 44, 43, 42, 41, 31, 32, 33, 34, 35, 36, 37, 38];
-  const TEMP_SUP = [55, 54, 53, 52, 51, 61, 62, 63, 64, 65];
-  const TEMP_INF = [85, 84, 83, 82, 81, 71, 72, 73, 74, 75];
+  // Estado de cada asignación (lo deriva el servidor de la cotización).
+  const ESTADO_TRAT = {
+    espera: ['En espera', 'bg-amber-100 text-amber-800'],
+    aprobado: ['Aprobado', 'bg-blue-100 text-blue-700'],
+    realizado: ['Realizado', 'bg-red-100 text-red-700'],
+    historial: ['Historial', 'bg-slate-100 text-slate-600'],
+  };
+  const COT_EDITABLE = ['borrador', 'enviada'];
 
   let data = null;
   let seleccionado = null;  // número de diente
@@ -23,107 +23,19 @@ const Odonto = (() => {
 
   const esAdmin = () => ['admin', 'editor'].includes(window.__userRole);
   const puedeCapturar = () => window.__userRole && window.__userRole !== 'viewer';
-  const el = (tag, attrs = {}) => {
-    const e = document.createElementNS(NS, tag);
-    Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v));
-    return e;
-  };
   const diente = (n) => data.dientes.find(d => d.numero === n);
 
-  // ── Geometría ────────────────────────────────────────────────────────────
-  function tipo(n) {
-    const d = n % 10;
-    if (n > 50) return d <= 2 ? 'incisivo' : d === 3 ? 'canino' : 'molar';
-    return d <= 2 ? 'incisivo' : d === 3 ? 'canino' : d <= 5 ? 'premolar' : 'molar';
-  }
-  const SILUETA = {
-    molar: 'M-11,-8 Q-12,-14 -6,-14 Q0,-11 6,-14 Q12,-14 11,-8 L10,8 Q9,13 4,12 Q0,9 -4,12 Q-9,13 -10,8 Z',
-    premolar: 'M-8,-8 Q-8,-13 0,-13 Q8,-13 8,-8 L7,8 Q6,12 0,12 Q-6,12 -7,8 Z',
-    canino: 'M-6,-6 Q0,-16 6,-6 L6,8 Q5,12 0,12 Q-5,12 -6,8 Z',
-    incisivo: 'M-6,-11 L6,-11 Q7,-11 7,-8 L6,8 Q5,12 0,12 Q-5,12 -6,8 L-7,-8 Q-7,-11 -6,-11 Z',
-  };
-  // Anteriores: la cara oclusal se rotula incisal. Superiores: lingual = palatino.
-  const anterior = (n) => ['incisivo', 'canino'].includes(tipo(n));
-  const superior = (n) => [1, 2, 5, 6].includes(Math.floor(n / 10));
-  const etiquetaCara = (n, c) =>
-    c === 'O' && anterior(n) ? 'I' : c === 'L' && superior(n) ? 'P' : c;
-
-  // Dientes a distancia uniforme sobre la longitud de arco de la semielipse
-  // (no por ángulo igual: en los extremos el ángulo apelmaza los molares).
-  function arco(fila, rx, ry, cy, arriba, escala) {
-    const A0 = Math.PI * 0.04, A1 = Math.PI * 0.96, PASOS = 400;
-    const pts = [], acum = [0];
-    for (let k = 0; k <= PASOS; k++) {
-      const ang = A0 + (A1 - A0) * (k / PASOS);
-      pts.push([CX - Math.cos(ang) * rx, Math.sin(ang) * ry]);
-      if (k) acum.push(acum[k - 1] + Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]));
-    }
-    const total = acum[PASOS];
-    return fila.map((n, i) => {
-      const objetivo = total * (i + 0.5) / fila.length;
-      let k = 1;
-      while (k < PASOS && acum[k] < objetivo) k++;
-      const f = (objetivo - acum[k - 1]) / ((acum[k] - acum[k - 1]) || 1);
-      const x = pts[k - 1][0] + (pts[k][0] - pts[k - 1][0]) * f;
-      const sy = pts[k - 1][1] + (pts[k][1] - pts[k - 1][1]) * f;
-      return { n, x, y: arriba ? cy - sy : cy + sy, arriba, escala };
-    });
-  }
-
-  function layout() {
-    const den = data.paciente.denticion;
-    if (den === 'temporal') {
-      return [...arco(TEMP_SUP, 250, 90, 140, true, 1.8), ...arco(TEMP_INF, 250, 90, 190, false, 1.8)];
-    }
-    const perm = [...arco(PERM_SUP, 310, 110, 150, true, 1.55), ...arco(PERM_INF, 310, 110, 190, false, 1.55)];
-    if (den === 'mixta') {
-      return [...perm, ...arco(TEMP_SUP, 170, 55, 155, true, 1.3), ...arco(TEMP_INF, 170, 55, 185, false, 1.3)];
-    }
-    return perm;
-  }
-
   // ── Pintado ──────────────────────────────────────────────────────────────
-  function claseCorona(d) {
-    if (d.tratamientos.some(t => t.estatus === 'realizado')) return 'odo-crown real';
-    if (d.tratamientos.some(t => t.estatus === 'planeado')) return 'odo-crown plan';
-    return 'odo-crown';
-  }
-
-  function claseGrupo(d) {
-    const c = ['odo-g'];
-    if (AUSENTES.includes(d.estado)) c.push('aus');
-    if (d.estado === 'no_erupcionado') c.push('fantasma');
-    if (modo) {
-      if (d.estado !== 'presente') c.push('atenuado');
-      if (modo.elegidos.has(d.numero)) c.push('elegido');
-    } else if (seleccionado === d.numero) {
-      c.push('sel');
-    }
-    if (emerger === d.numero) c.push('emerge');
-    return c.join(' ');
-  }
-
   function pintarArcadas() {
-    const svg = document.getElementById('odo-svg');
-    svg.innerHTML = '';
-    layout().forEach(({ n, x, y, arriba, escala }) => {
-      const d = diente(n);
-      if (!d) return;
-      const g = el('g', { class: claseGrupo(d), transform: `translate(${x},${y})`, 'data-n': n });
-      const t = el('g', { class: 'odo-tooth' });
-      const s = el('g', { transform: `scale(${escala},${arriba ? escala : -escala})` });
-      s.appendChild(el('path', { d: SILUETA[tipo(n)], class: claseCorona(d) }));
-      if (AUSENTES.includes(d.estado)) {
-        s.appendChild(el('line', { x1: -9, y1: -9, x2: 9, y2: 9, class: 'odo-x' }));
-        s.appendChild(el('line', { x1: 9, y1: -9, x2: -9, y2: 9, class: 'odo-x' }));
-      }
-      t.appendChild(s);
-      g.appendChild(t);
-      const num = el('text', { x: 0, y: arriba ? -14 * escala - 4 : 14 * escala + 12, class: 'odo-num' });
-      num.textContent = n;
-      g.appendChild(num);
-      g.addEventListener('click', () => clicDiente(n));
-      svg.appendChild(g);
+    Arcadas.render(document.getElementById('odo-svg'), data.dientes, {
+      denticion: data.paciente.denticion,
+      onClick: clicDiente,
+      seleccionados: modo ? modo.elegidos.keys() : [],
+      atenuar: d => Boolean(modo) && d.estado !== 'presente',
+      clases: d => [
+        !modo && seleccionado === d.numero ? 'sel' : null,
+        emerger === d.numero ? 'emerge' : null,
+      ].filter(Boolean),
     });
     emerger = null;
   }
@@ -199,13 +111,19 @@ const Odonto = (() => {
     document.getElementById('odo-cancelar-asig').addEventListener('click', () => { modo = null; pintar(); });
   }
 
+  // Cada cara toma el estado más avanzado de los tratamientos vigentes que la
+  // tocan (realizado > aprobado > en espera); el historial no pinta.
   function diagramaCaras(d) {
-    const real = new Set(), plan = new Set();
+    const PRIORIDAD = { espera: 1, aprobado: 2, realizado: 3 };
+    const porCara = {};
     d.tratamientos.forEach(t => {
+      if (!PRIORIDAD[t.estado]) return;
       const caras = t.caras.length ? t.caras : CARAS;
-      caras.forEach(c => (t.estatus === 'realizado' ? real : plan).add(c));
+      caras.forEach(c => {
+        if (!porCara[c] || PRIORIDAD[t.estado] > PRIORIDAD[porCara[c]]) porCara[c] = t.estado;
+      });
     });
-    const cls = (c) => `odo-cara${real.has(c) ? ' real' : plan.has(c) ? ' plan' : ''}`;
+    const cls = (c) => `odo-cara${porCara[c] ? ' ' + porCara[c] : ''}`;
     return `<svg viewBox="0 0 60 60" width="72" height="72" class="shrink-0">
       <polygon class="${cls('V')}" points="0,0 60,0 45,15 15,15"/>
       <polygon class="${cls('D')}" points="60,0 60,60 45,45 45,15"/>
@@ -225,21 +143,40 @@ const Odonto = (() => {
       return;
     }
     titulo.textContent = `Diente ${d.numero} · ${d.estado.replace('_', ' ')}`;
-    const historial = d.tratamientos.length ? d.tratamientos.map(t => `
-      <li class="py-2 border-b border-border last:border-0">
+    // Vigentes primero (en el orden del servidor) y el historial al final,
+    // atenuado: rechazadas, canceladas y vencidas no se borran de la ficha.
+    const tratamientos = [
+      ...d.tratamientos.filter(t => t.estado !== 'historial'),
+      ...d.tratamientos.filter(t => t.estado === 'historial'),
+    ];
+    const historial = tratamientos.length ? tratamientos.map(t => {
+      const [etiqueta, color] = ESTADO_TRAT[t.estado] || ESTADO_TRAT.aprobado;
+      const esHistorial = t.estado === 'historial';
+      // Las piezas de una cotización sin aprobar se cambian editando la
+      // cotización; el servidor rechazaría editar o quitar aquí.
+      const deCotEditable = COT_EDITABLE.includes(t.cotizacion_estatus);
+      // Pieza de un concepto por pieza en un plan aprobado/liquidado: se
+      // corrige, no se quita (quitarla rompería cantidad = número de piezas).
+      const piezaFija = Boolean(t.concepto_por_pieza)
+        && ['aprobada', 'liquidada'].includes(t.cotizacion_estatus);
+      const detalleEstado = esHistorial && t.cotizacion_estatus
+        ? ` (${COT_EDITABLE.includes(t.cotizacion_estatus) ? 'vencida' : t.cotizacion_estatus})` : '';
+      return `
+      <li class="py-2 border-b border-border last:border-0 ${esHistorial ? 'opacity-60' : ''}">
         <div class="flex items-center justify-between gap-2">
           <span class="text-xs font-medium text-text-primary">${esc(t.descripcion)}
             ${t.caras.length ? `<span class="text-text-muted">(${t.caras.map(c => etiquetaCara(d.numero, c)).join(', ')})</span>` : ''}</span>
-          <span class="text-[10px] px-1.5 rounded-full ${t.estatus === 'realizado' ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'}">${t.estatus}</span>
+          <span class="text-[10px] px-1.5 rounded-full whitespace-nowrap ${color}">${etiqueta}${esc(detalleEstado)}</span>
         </div>
         <p class="text-[10px] text-text-muted">${t.fecha_realizado ? esc(t.fecha_realizado) + ' · ' : ''}${esc(t.especialista_nombre || 'Sin doctor')} · ${esc(t.origen || 'origen eliminado')}${t.origen_eliminado ? ' (eliminado)' : ''}</p>
-        <div class="flex gap-3 mt-1">
-          ${t.estatus === 'planeado' && puedeCapturar() ? `<button type="button" data-accion="realizar" data-id="${t.id}" class="text-[10px] font-bold text-emerald-600 hover:underline cursor-pointer">Marcar realizado</button>` : ''}
-          ${esAdmin() ? `<button type="button" data-accion="editar" data-id="${t.id}" class="text-[10px] font-bold text-primary-600 hover:underline cursor-pointer">Editar</button>
-          <button type="button" data-accion="desasignar" data-id="${t.id}" class="text-[10px] font-bold text-red-600 hover:underline cursor-pointer">Desasignar</button>` : ''}
+        <div class="flex flex-wrap gap-x-3 gap-y-1 mt-1">
+          ${t.estatus === 'planeado' && t.estado === 'aprobado' && puedeCapturar() ? `<button type="button" data-accion="realizar" data-id="${t.id}" class="text-[10px] font-bold text-emerald-600 hover:underline cursor-pointer whitespace-nowrap">Marcar realizado</button>` : ''}
+          ${esAdmin() && !deCotEditable ? `<button type="button" data-accion="editar" data-id="${t.id}" class="text-[10px] font-bold text-primary-600 hover:underline cursor-pointer whitespace-nowrap">Editar</button>` : ''}
+          ${esAdmin() && !deCotEditable && !piezaFija ? `<button type="button" data-accion="desasignar" data-id="${t.id}" class="text-[10px] font-bold text-red-600 hover:underline cursor-pointer whitespace-nowrap">Desasignar</button>` : ''}
         </div>
         <div data-editor="${t.id}"></div>
-      </li>`).join('') : '<li class="py-2 text-xs text-text-muted">Sin tratamientos.</li>';
+      </li>`;
+    }).join('') : '<li class="py-2 text-xs text-text-muted">Sin tratamientos.</li>';
 
     const estadoAdmin = esAdmin() ? `
       <div class="flex items-center gap-2 pt-2">

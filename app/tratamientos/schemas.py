@@ -24,6 +24,7 @@ class TratamientoSchema(Schema):
         load_default="clinico",
         validate=validate.OneOf(["clinico", "estetico"]),
     )
+    por_pieza = fields.Bool(load_default=False)
     materiales = fields.List(fields.Nested(TratamientoMaterialInputSchema), load_default=[])
     created_at = fields.DateTime(dump_only=True)
     updated_at = fields.DateTime(dump_only=True)

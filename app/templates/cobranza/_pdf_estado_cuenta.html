@@ -35,6 +35,15 @@
     Costo total ${{ '{:,.2f}'.format(datos.total) }}
   </div>
 
+  <h2>Tratamiento</h2>
+  <table>
+    <thead><tr><th>Concepto</th><th>Pieza(s)</th><th>Doctor</th></tr></thead>
+    <tbody>{% for c in cot.conceptos %}
+      <tr><td>{{ c.descripcion }}</td><td>{{ piezas_texto(c) }}</td>
+        <td>{{ c.especialista.nombre if c.especialista else '' }}</td></tr>
+    {% endfor %}</tbody>
+  </table>
+
   {% if datos.abonos_anticipo %}
   <h2>Pago inicial · ${{ '{:,.2f}'.format(datos.anticipo) }}</h2>
   <table>

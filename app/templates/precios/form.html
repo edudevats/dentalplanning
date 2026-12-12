@@ -41,6 +41,12 @@
           <option value="estetico">Estético (grava IVA 16%)</option>
         </select>
       </div>
+      <div class="md:col-span-2 flex items-end">
+        <label class="flex items-center gap-2 min-h-[44px] text-sm font-medium text-text-secondary font-body cursor-pointer">
+          <input id="f-por-pieza" type="checkbox" class="h-4 w-4 rounded border-border text-primary-600 focus:ring-primary-300" />
+          Se aplica por pieza dental
+        </label>
+      </div>
     </div>
   </div>
 
@@ -241,6 +247,7 @@ async function handleSave() {
     comision_especialista_tipo: document.getElementById('f-com-tipo').value,
     comision_especialista_valor: Number(document.getElementById('f-com-valor').value) || 0,
     tipo_servicio: document.getElementById('f-tipo-servicio').value,
+    por_pieza: document.getElementById('f-por-pieza').checked,
     materiales: selectedMats.map(m => ({ material_id: m.material_id, cantidad: m.cantidad })),
   };
   try {
@@ -287,6 +294,7 @@ async function init() {
       document.getElementById('f-com-valor').value = data.comision_especialista?.valor ?? 0;
       document.getElementById('com-valor-label').textContent = (data.comision_especialista?.tipo === 'porcentaje') ? 'Valor (%)' : 'Valor ($)';
       document.getElementById('f-tipo-servicio').value = data.tipo_servicio || 'clinico';
+      document.getElementById('f-por-pieza').checked = !!data.por_pieza;
       selectedMats = (data.materiales || []).map(m => ({
         material_id: m.material_id, nombre: m.nombre,
         costo_unitario: m.costo_unitario, cantidad: m.cantidad,

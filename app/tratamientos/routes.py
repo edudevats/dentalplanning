@@ -23,6 +23,7 @@ def _serialize_tratamiento(tx, config):
             "valor": tx.comision_especialista_valor,
         },
         "tipo_servicio": tx.tipo_servicio or "clinico",
+        "por_pieza": bool(tx.por_pieza),
         "materiales": calculos["materiales"],
         "calculos": {k: v for k, v in calculos.items() if k != "materiales"},
         "created_at": tx.created_at.isoformat() if tx.created_at else None,
@@ -162,6 +163,7 @@ def duplicar(tx_id):
         comision_bancaria_pct=original.comision_bancaria_pct,
         comision_especialista_tipo=original.comision_especialista_tipo,
         comision_especialista_valor=original.comision_especialista_valor,
+        por_pieza=original.por_pieza,
     )
     db.session.add(nuevo)
     db.session.flush()

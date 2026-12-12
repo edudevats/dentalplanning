@@ -14,6 +14,9 @@ class Tratamiento(db.Model):
     comision_especialista_tipo = db.Column(db.String(20), default="porcentaje")
     comision_especialista_valor = db.Column(db.Float, default=0)
     tipo_servicio = db.Column(db.String(20), default="clinico")  # clinico | estetico
+    # True = el concepto se cotiza por pieza dental (cantidad = nº de piezas).
+    por_pieza = db.Column(db.Boolean, nullable=False, default=False,
+                          server_default="0")
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = db.Column(
         db.DateTime,

@@ -26,6 +26,13 @@ const CobranzaForm = (() => {
     // va a rechazar. El botón "Editar" de cotizaciones.js ya sólo aparece para
     // esos dos estatus; esto es una segunda capa por si se llama open() directo.
     cuponBloqueado: false,
+    // Odontograma del paciente elegido (GET /crm/pacientes/<id>/odontograma),
+    // para el selector de piezas. Se descarta al cambiar de paciente.
+    odontograma: null,
+    odontogramaPid: null,
+    // Doctor principal vigente: los renglones que no se tocaron a mano lo
+    // siguen cuando cambia.
+    principal: '',
   };
   const $ = id => document.getElementById(id);
 
@@ -201,11 +208,14 @@ const CobranzaForm = (() => {
           <input class="concepto-tratamiento" type="hidden" value="${concept.tratamiento_id ? esc(String(concept.tratamiento_id)) : ''}" />
         </div>
       </label>
-      <label class="text-xs md:col-span-3">Descripción *
+      <label class="text-xs md:col-span-2">Descripción *
         <input class="concepto-descripcion mt-1 w-full rounded-lg border border-border px-2 py-2 text-sm" maxlength="300" value="${esc(concept.descripcion || '')}" />
       </label>
-      <label class="text-xs md:col-span-2">Cantidad
-        <input class="concepto-cantidad mt-1 w-full rounded-lg border border-border px-2 py-2 text-sm" type="number" min="0.01" step="0.01" value="${concept.cantidad || 1}" />
+      <label class="text-xs md:col-span-2">Doctor *
+        <select class="concepto-doctor mt-1 w-full rounded-lg border border-border px-2 py-2 text-sm bg-surface"></select>
+      </label>
+      <label class="text-xs md:col-span-1">Cantidad
+        <input class="concepto-cantidad mt-1 w-full rounded-lg border border-border px-2 py-2 text-sm read-only:bg-surface-alt read-only:text-text-muted" type="number" min="0.01" step="0.01" value="${concept.cantidad || 1}" />
       </label>
       <label class="text-xs md:col-span-2">Precio
         <input class="concepto-precio mt-1 w-full rounded-lg border border-border px-2 py-2 text-sm" type="number" min="0" step="0.01" value="${concept.precio_unitario ?? 0}" />
@@ -216,11 +226,26 @@ const CobranzaForm = (() => {
       </label>
       <button type="button" class="concepto-remove md:col-span-1 rounded-lg p-2 text-danger-600 hover:bg-danger-50 cursor-pointer" aria-label="Quitar concepto">
         <i data-lucide="trash-2" class="h-4 w-4 mx-auto"></i>
-      </button>`;
+      </button>
+      <div class="concepto-piezas md:col-span-12 flex flex-wrap items-center gap-2 text-xs"></div>`;
+    // Piezas del renglón: [{numero, caras}] ordenadas por número.
+    row._piezas = (concept.dientes || []).map(d => ({ numero: d.numero, caras: [...(d.caras || [])] }));
+    row._porPieza = false;  // se fija abajo, con el catálogo
+    const doctorSelect = row.querySelector('.concepto-doctor');
+    llenarDoctores(doctorSelect, concept.especialista_id || state.principal);
+    // Un renglón que ya traía su propio doctor (cotización guardada) o al que
+    // se le cambió a mano deja de seguir al doctor principal.
+    row.dataset.doctorManual = concept.especialista_id
+      && String(concept.especialista_id) !== String(state.principal) ? '1' : '';
+    doctorSelect.addEventListener('change', () => { row.dataset.doctorManual = '1'; });
     const tratSearch = row.querySelector('.concepto-buscar-tratamiento');
     const tratHidden = row.querySelector('.concepto-tratamiento');
     tratSearch.addEventListener('input', () => {
-      if (!tratSearch.value.trim()) tratHidden.value = '';  // concepto libre
+      if (!tratSearch.value.trim()) {  // concepto libre
+        tratHidden.value = '';
+        row._porPieza = false;
+        pintarPiezas(row);
+      }
     });
     Combobox({
       input: tratSearch,
@@ -229,6 +254,8 @@ const CobranzaForm = (() => {
       onSelect: t => {
         tratHidden.value = String(t.id);
         tratSearch.value = t.nombre;
+        row._porPieza = Boolean(t.por_pieza);
+        pintarPiezas(row);
         row.querySelector('.concepto-descripcion').value = t.nombre;
         row.querySelector('.concepto-precio').value = t.precio_paciente || 0;
         // El tratamiento cambió: cualquier precio de lista guardado
@@ -278,8 +305,199 @@ const CobranzaForm = (() => {
       );
     }
     $('conceptos-list').appendChild(row);
+    // Las piezas son obligatorias solo si el tratamiento del catálogo es por
+    // pieza (regla del servidor). No se usa `concept.por_pieza` del snapshot:
+    // el servidor lo pone en true para cualquier concepto guardado con piezas,
+    // también los libres, donde las piezas son opcionales.
+    const trat = state.tratamientos.find(x => String(x.id) === String(concept.tratamiento_id || ''));
+    row._porPieza = Boolean(trat && trat.por_pieza);
+    pintarPiezas(row);
     if (window.lucide) lucide.createIcons();
     updateTotal();
+  }
+
+  // ── Doctor por concepto ──────────────────────────────────────────────────
+  function llenarDoctores(select, seleccionado) {
+    const sel = String(seleccionado || '');
+    // Los inactivos no se ofrecen, salvo el que el renglón ya trae.
+    const lista = state.especialistas.filter(e => e.is_active !== false || String(e.id) === sel);
+    fillSelect(select, lista, 'Elige doctor…', sel);
+  }
+
+  function aplicarPrincipal(id) {
+    state.principal = id ? String(id) : '';
+    if (!state.principal) return;
+    document.querySelectorAll('.concepto-row').forEach(row => {
+      const select = row.querySelector('.concepto-doctor');
+      if (!row.dataset.doctorManual || !select.value) select.value = state.principal;
+    });
+  }
+
+  // ── Piezas por concepto ──────────────────────────────────────────────────
+  const pacienteId = () => Number($('cot-paciente').value) || null;
+
+  function textoPieza(p) {
+    return p.caras.length ? `${p.numero} · ${p.caras.join(',')}` : String(p.numero);
+  }
+
+  // Botón / enlace, chips y cantidad del renglón según sus piezas.
+  function pintarPiezas(row) {
+    const cont = row.querySelector('.concepto-piezas');
+    const cantidad = row.querySelector('.concepto-cantidad');
+    const piezas = row._piezas || [];
+    cont.replaceChildren();
+    const sinPaciente = !pacienteId();
+    const boton = document.createElement('button');
+    boton.type = 'button';
+    boton.className = 'concepto-btn-piezas cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
+    if (row._porPieza) {
+      boton.className += ' inline-flex items-center gap-1 rounded-lg border border-primary-200 text-primary-700 px-2.5 py-1 font-semibold hover:bg-primary-50';
+      boton.textContent = 'Elegir piezas';
+    } else {
+      boton.className += ' text-primary-600 font-semibold hover:underline';
+      boton.textContent = piezas.length ? 'Cambiar piezas' : 'Agregar piezas (opcional)';
+    }
+    boton.disabled = sinPaciente;
+    if (sinPaciente) boton.title = 'Elige primero al paciente';
+    boton.addEventListener('click', () => abrirPiezas(row));
+    cont.appendChild(boton);
+    if (sinPaciente) {
+      cont.appendChild(domEl('span', 'text-text-muted', 'Elige primero al paciente'));
+    }
+    piezas.forEach(p => {
+      cont.appendChild(domEl(
+        'span',
+        'inline-flex items-center rounded-full bg-primary-50 text-primary-700 border border-primary-200 px-2 py-0.5 font-semibold tabular-nums',
+        textoPieza(p),
+      ));
+    });
+    if (row._porPieza && !piezas.length && !sinPaciente) {
+      cont.appendChild(domEl('span', 'text-warning-700', 'Faltan las piezas'));
+    }
+    // Con piezas, la cantidad es el número de piezas (el servidor ignora la
+    // cantidad enviada en ese caso).
+    if (piezas.length) {
+      cantidad.value = String(piezas.length);
+      cantidad.readOnly = true;
+      cantidad.title = 'Igual al número de piezas';
+    } else {
+      cantidad.readOnly = false;
+      cantidad.title = '';
+    }
+  }
+
+  function limpiarPiezas() {
+    let habia = false;
+    document.querySelectorAll('.concepto-row').forEach(row => {
+      if (row._piezas && row._piezas.length) habia = true;
+      row._piezas = [];
+      pintarPiezas(row);
+    });
+    state.odontograma = null;
+    state.odontogramaPid = null;
+    updateTotal();
+    if (habia) Toast.warning('Cambiaste de paciente: se quitaron las piezas elegidas');
+  }
+
+  async function cargarOdontograma(pid) {
+    if (state.odontograma && state.odontogramaPid === pid) return state.odontograma;
+    const data = await API.get(`/crm/pacientes/${pid}/odontograma`);
+    state.odontograma = data;
+    state.odontogramaPid = pid;
+    return data;
+  }
+
+  const selector = { row: null, elegidos: new Map() };
+
+  function pintarSelector() {
+    const data = state.odontograma;
+    Arcadas.render($('piezas-svg'), data.dientes, {
+      denticion: data.paciente.denticion,
+      seleccionados: selector.elegidos.keys(),
+      // Solo se eligen dientes presentes (misma regla que el servidor). Los
+      // que ya tienen tratamientos se ven con su estado y sí se pueden elegir.
+      atenuar: d => d.estado !== 'presente',
+      onClick: n => {
+        const d = data.dientes.find(x => x.numero === n);
+        if (!d || d.estado !== 'presente') return;
+        if (selector.elegidos.has(n)) selector.elegidos.delete(n);
+        else selector.elegidos.set(n, new Set());
+        pintarSelector();
+      },
+    });
+    const lista = $('piezas-elegidas');
+    lista.replaceChildren();
+    const numeros = [...selector.elegidos.keys()].sort((a, b) => a - b);
+    if (!numeros.length) {
+      lista.appendChild(domEl('p', 'text-sm text-text-muted', 'Sin piezas elegidas.'));
+      return;
+    }
+    numeros.forEach(n => {
+      const caras = selector.elegidos.get(n);
+      const fila = domEl('div', 'flex flex-wrap items-center gap-2');
+      fila.appendChild(domEl('span', 'text-sm font-bold w-8 tabular-nums', String(n)));
+      Arcadas.CARAS.forEach(c => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        const activa = caras.has(c);
+        b.className = 'w-7 h-7 rounded border text-xs font-bold cursor-pointer '
+          + (activa ? 'bg-primary-500 border-primary-500 text-white' : 'border-border text-text-secondary');
+        b.textContent = Arcadas.etiquetaCara(n, c);
+        b.setAttribute('aria-pressed', activa ? 'true' : 'false');
+        b.addEventListener('click', () => {
+          if (caras.has(c)) caras.delete(c); else caras.add(c);
+          pintarSelector();
+        });
+        fila.appendChild(b);
+      });
+      const quitar = document.createElement('button');
+      quitar.type = 'button';
+      quitar.className = 'text-xs text-danger-600 hover:underline cursor-pointer ml-2';
+      quitar.textContent = 'Quitar';
+      quitar.addEventListener('click', () => { selector.elegidos.delete(n); pintarSelector(); });
+      fila.appendChild(quitar);
+      lista.appendChild(fila);
+    });
+  }
+
+  async function abrirPiezas(row) {
+    const pid = pacienteId();
+    if (!pid) { Toast.warning('Elige primero al paciente'); return; }
+    try {
+      await cargarOdontograma(pid);
+    } catch (error) {
+      Toast.error(error.message || 'No se pudo cargar el odontograma del paciente');
+      return;
+    }
+    selector.row = row;
+    selector.elegidos = new Map(
+      (row._piezas || []).map(p => [p.numero, new Set(p.caras)]),
+    );
+    const desc = row.querySelector('.concepto-descripcion').value.trim();
+    $('piezas-concepto').textContent = desc || 'Concepto sin descripción';
+    pintarSelector();
+    $('modal-piezas').classList.remove('hidden');
+  }
+
+  // Se cierra a mano (no con Modal.close) porque el formulario sigue abierto
+  // debajo y Modal.close le devolvería el scroll al body.
+  function cerrarPiezas() {
+    $('modal-piezas').classList.add('hidden');
+    selector.row = null;
+  }
+
+  function confirmarPiezas() {
+    const row = selector.row;
+    if (!row) { cerrarPiezas(); return; }
+    // Las caras viajan en el orden canónico O, M, D, V, L.
+    row._piezas = [...selector.elegidos.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([numero, caras]) => ({
+        numero, caras: Arcadas.CARAS.filter(c => caras.has(c)),
+      }));
+    pintarPiezas(row);
+    updateTotal();
+    cerrarPiezas();
   }
 
   function concepts() {
@@ -289,8 +507,11 @@ const CobranzaForm = (() => {
       const mostrado = Number(row.querySelector('.concepto-precio').value) || 0;
       return {
         tratamiento_id: Number(row.querySelector('.concepto-tratamiento').value) || null,
+        especialista_id: Number(row.querySelector('.concepto-doctor').value) || null,
+        dientes: (row._piezas || []).map(p => ({ numero: p.numero, caras: [...p.caras] })),
         descripcion: row.querySelector('.concepto-descripcion').value.trim(),
-        cantidad: Number(row.querySelector('.concepto-cantidad').value) || 0,
+        cantidad: (row._piezas || []).length
+          || Number(row.querySelector('.concepto-cantidad').value) || 0,
         // Con cupón viaja el precio de LISTA (guardado en el dataset cuando el
         // cupón se validó); el servidor es quien baja el unitario y guarda
         // descuento_monto. Mandar el neto que ya se ve en pantalla haría que
@@ -560,6 +781,9 @@ const CobranzaForm = (() => {
     $('cot-paciente').value = '';
     $('cot-especialista-search').value = '';
     $('cot-especialista').value = '';
+    state.principal = '';
+    state.odontograma = null;
+    state.odontogramaPid = null;
     state.pacienteResultados = [];
     $('conceptos-list').replaceChildren();
     $('cot-valida').value = addDays(localISO(), 30);
@@ -595,6 +819,7 @@ const CobranzaForm = (() => {
         );
         $('cot-especialista-search').value = doctor ? doctor.nombre : '';
         $('cot-especialista').value = doctor ? String(doctor.id) : '';
+        state.principal = doctor ? String(doctor.id) : '';
         $('cot-valida').value = quote.valida_hasta || '';
         $('cot-inicio').value = quote.fecha_inicio_tratamiento || '';
         $('cot-frecuencia').value = quote.frecuencia || 'mensual';
@@ -717,8 +942,18 @@ const CobranzaForm = (() => {
     event.preventDefault();
     const body = payload();
     if (!body.paciente_id) { Toast.warning('Selecciona un paciente'); return; }
+    if (!body.especialista_id) { Toast.warning('Elige el doctor principal'); return; }
     if (body.conceptos.some(item => !item.descripcion)) {
       Toast.warning('Todos los conceptos necesitan descripción'); return;
+    }
+    const sinDoctor = body.conceptos.find(item => !item.especialista_id);
+    if (sinDoctor) { Toast.warning(`Falta el doctor de ${sinDoctor.descripcion}`); return; }
+    const sinPiezas = Array.from(document.querySelectorAll('.concepto-row'))
+      .find(row => row._porPieza && !(row._piezas || []).length);
+    if (sinPiezas) {
+      const desc = sinPiezas.querySelector('.concepto-descripcion').value.trim();
+      Toast.warning(`Elige las piezas de ${desc}`);
+      return;
     }
     if (body.calendario) {
       const sinFecha = faltaFechaEnCalendario();
@@ -757,7 +992,7 @@ const CobranzaForm = (() => {
         { id: patient.id, nombre: patient.nombre, telefono: patient.telefono || null },
       ];
       $('cot-paciente-search').value = patient.nombre;
-      $('cot-paciente').value = String(patient.id);
+      cambiarPaciente(String(patient.id));
       Modal.close('modal-paciente-rapido');
       $('form-paciente-rapido').reset();
       Toast.success('Paciente creado');
@@ -766,8 +1001,8 @@ const CobranzaForm = (() => {
     }
   }
 
-  // Doctor: filtra la lista local state.especialistas. Opcional: vaciar el
-  // buscador equivale a "Sin doctor" (hidden en '').
+  // Doctor principal: filtra la lista local state.especialistas. Obligatorio
+  // y valor por defecto del doctor de cada concepto.
   function setupDoctorCombobox() {
     const input = $('cot-especialista-search');
     const hidden = $('cot-especialista');
@@ -778,8 +1013,8 @@ const CobranzaForm = (() => {
     });
     Combobox({
       input,
-      getItems: () => state.especialistas,
-      onSelect: e => { hidden.value = String(e.id); input.value = e.nombre; },
+      getItems: () => state.especialistas.filter(e => e.is_active !== false),
+      onSelect: e => { hidden.value = String(e.id); input.value = e.nombre; aplicarPrincipal(e.id); },
       clearOnSelect: false,
       emptyText: 'Sin doctores',
     });
@@ -796,7 +1031,7 @@ const CobranzaForm = (() => {
     const hidden = $('cot-paciente');
     let timer = null;
     input.addEventListener('input', () => {
-      hidden.value = '';
+      if (hidden.value) cambiarPaciente('');
       clearTimeout(timer);
       const q = input.value.trim();
       if (q.length < 2) {
@@ -819,10 +1054,18 @@ const CobranzaForm = (() => {
       input,
       getItems: () => state.pacienteResultados,
       getLabel: p => (p.telefono ? `${p.nombre} · ${p.telefono}` : p.nombre),
-      onSelect: p => { hidden.value = String(p.id); input.value = p.nombre; },
+      onSelect: p => { cambiarPaciente(String(p.id)); input.value = p.nombre; },
       clearOnSelect: false,
       emptyText: 'Escribe para buscar…',
     });
+  }
+
+  // Las piezas son del paciente: al cambiarlo se limpian (con aviso).
+  function cambiarPaciente(id) {
+    const hidden = $('cot-paciente');
+    if (hidden.value === id) return;
+    hidden.value = id;
+    limpiarPiezas();
   }
 
   function init() {
@@ -843,6 +1086,10 @@ const CobranzaForm = (() => {
     );
     setupPacienteCombobox();
     setupDoctorCombobox();
+    document.querySelectorAll('[data-piezas-cancelar]').forEach(
+      b => b.addEventListener('click', cerrarPiezas),
+    );
+    $('btn-piezas-listo').addEventListener('click', confirmarPiezas);
   }
 
   return { init, open, loadCatalogs, specialists: () => state.especialistas };

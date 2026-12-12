@@ -20,6 +20,11 @@
     .totales td { border: none; padding: 3px 7px; }
     .grande { font-size: 13pt; font-weight: bold; color: #0f766e; }
     .notas { margin-top: 18px; border-top: 1px solid #e4e7eb; padding-top: 10px; }
+    .firmas { margin-top: 36px; page-break-inside: avoid; break-inside: avoid; }
+    .firmas-tabla { margin-top: 48px; }
+    .firmas-tabla td { width: 50%; border: none; padding: 0 18px 0 0; font-size: 9pt;
+      vertical-align: top; }
+    .firmas-tabla .linea { border-top: 1px solid #1f2933; margin-bottom: 4px; }
   </style>
 </head>
 <body>
@@ -38,17 +43,20 @@
     Fecha: {{ cot.fecha.strftime('%d/%m/%Y') }} ·
     Válida hasta: {{ cot.valida_hasta.strftime('%d/%m/%Y') }}<br>
     Paciente: <strong>{{ cot.paciente.nombre }}</strong>
-    {% if cot.especialista %} · Atiende: {{ cot.especialista.nombre }}{% endif %}
+    {% if doctores_texto(cot) %}<br>Doctor(es): {{ doctores_texto(cot) }}{% endif %}
   </div>
 
   <h2>Tratamiento</h2>
   <table>
-    <thead><tr><th>Concepto</th><th class="num">Cantidad</th>
+    <thead><tr><th>Concepto</th><th>Pieza(s)</th><th>Doctor</th>
+      <th class="num">Cantidad</th>
       <th class="num">Precio unitario</th><th class="num">Importe</th></tr></thead>
     <tbody>
       {% for c in cot.conceptos %}
       <tr>
         <td>{{ c.descripcion }}</td>
+        <td>{{ piezas_texto(c) }}</td>
+        <td>{{ c.especialista.nombre if c.especialista else '' }}</td>
         <td class="num">{{ '%g'|format(c.cantidad) }}</td>
         <td class="num">${{ '{:,.2f}'.format(c.precio_unitario) }}</td>
         <td class="num">${{ '{:,.2f}'.format(c.importe) }}</td>
@@ -80,5 +88,25 @@
 
   {% if cot.notas %}<div class="notas">{{ cot.notas }}</div>{% endif %}
   <div class="notas">Los precios están sujetos a la vigencia indicada. Las fechas del plan de pagos son de referencia.</div>
+
+  <div class="firmas">
+    <p>He leído y estoy de acuerdo con el tratamiento, las piezas a trabajar y el presupuesto de esta cotización.</p>
+    <table class="firmas-tabla">
+      <tr>
+        <td>
+          <div class="linea"></div>
+          <strong>Paciente</strong><br>
+          {{ cot.paciente.nombre }}<br>
+          Fecha: ____ / ____ / ________
+        </td>
+        <td>
+          <div class="linea"></div>
+          <strong>Por la clínica</strong><br>
+          {{ clinica_nombre }}<br>
+          {% if doctores_texto(cot) %}Doctor(es) tratante(s): {{ doctores_texto(cot) }}{% endif %}
+        </td>
+      </tr>
+    </table>
+  </div>
 </body>
 </html>

@@ -65,6 +65,12 @@ def create_app(config_name=None):
     app.register_blueprint(mcp_bp)
     app.register_blueprint(oauth_bp)
 
+    # Ayudantes de las plantillas de PDF de cobranza
+    from app.cobranza.pdf import doctores_texto, piezas_texto
+    app.jinja_env.globals.update(
+        piezas_texto=piezas_texto, doctores_texto=doctores_texto,
+    )
+
     # Error handlers
     from app.middleware.error_handlers import register_error_handlers
     register_error_handlers(app)

@@ -18,7 +18,9 @@ from app.cobranza.models import (
     CobranzaAuditoria,
     Cotizacion,
     CotizacionConcepto,
+    CotizacionDoctor,
     Devolucion,
+    CobranzaPagoIngreso,
     Pago,
     PagoProgramado,
 )
@@ -187,32 +189,78 @@ def _validar_tratamiento(tenant_id, tratamiento_id):
     return tratamiento
 
 
-def _construir_conceptos(tenant_id, cotizacion, conceptos_data,
-                         descuento_tipo=None):
-    """Crea los renglones. Un renglón de catálogo copia precio, tipo de servicio
-    y comisión como snapshot; uno libre lleva lo que capturó el doctor.
+def _validar_doctor_principal(tenant_id, especialista_id):
+    if especialista_id is None:
+        raise CobranzaError("Selecciona el doctor principal")
+    _validar_especialista(tenant_id, especialista_id)
+
+
+def _preparar_concepto(tenant_id, paciente_id, item,
+                       mensaje_sin_descripcion="Cada concepto necesita una descripción"):
+    """Valida tratamiento, doctor y piezas de un concepto y normaliza la
+    cantidad. Devuelve (item_normalizado, tratamiento, descripcion,
+    dientes_validados). No escribe nada.
+
+    Con piezas, la cantidad ES el número de piezas (se ignora la enviada) y el
+    concepto queda `por_pieza`, aunque sea libre. Un tratamiento por pieza sin
+    piezas no se acepta. El item normalizado es el que ven el cupón y
+    calcular_totales, así el total cuadra con las piezas.
     """
+    from app.crm.odontograma import validar_dientes_concepto
+    from app.crm.services import CrmError
+
+    tratamiento = _validar_tratamiento(tenant_id, item.get("tratamiento_id"))
+    descripcion = (item.get("descripcion") or "").strip()
+    if not descripcion:
+        descripcion = tratamiento.nombre if tratamiento else ""
+    if not descripcion:
+        raise CobranzaError(mensaje_sin_descripcion)
+
+    if item.get("especialista_id") is None:
+        raise CobranzaError(f"Falta el doctor de {descripcion}")
+    _validar_especialista(tenant_id, item["especialista_id"])
+
+    dientes = item.get("dientes") or []
+    if tratamiento is not None and tratamiento.por_pieza and not dientes:
+        raise CobranzaError(f"Elige las piezas de {descripcion}")
+    try:
+        validados = validar_dientes_concepto(tenant_id, paciente_id, dientes)
+    except CrmError as e:
+        raise CobranzaError(str(e))
+
+    normalizado = dict(item)
+    normalizado["por_pieza"] = bool(validados)
+    if validados:
+        normalizado["cantidad"] = len(validados)
+    return normalizado, tratamiento, descripcion, validados
+
+
+def _construir_conceptos(tenant_id, cotizacion, conceptos_data,
+                         descuento_tipo=None, user_id=None):
+    """Crea los renglones. Un renglón de catálogo copia precio, tipo de servicio
+    y comisión como snapshot; uno libre lleva lo que capturó el doctor. Las
+    piezas elegidas se guardan desde ya en el odontograma como `planeado`.
+    """
+    from app.crm.odontograma import crear_dientes_de_concepto
+
     if not conceptos_data:
         raise CobranzaError("La cotización necesita al menos un concepto")
 
     for orden, item in enumerate(conceptos_data):
+        item, tratamiento, descripcion, dientes = _preparar_concepto(
+            tenant_id, cotizacion.paciente_id, item,
+        )
         cantidad = item.get("cantidad") or 1
-        precio = item.get("precio_unitario") or 0
-        tratamiento = _validar_tratamiento(tenant_id, item.get("tratamiento_id"))
         cupon_id, precio, descuento_monto = _resolver_cupon_concepto(
             tenant_id, item, cotizacion.fecha, descuento_tipo,
         )
 
-        descripcion = (item.get("descripcion") or "").strip()
-        if not descripcion:
-            descripcion = tratamiento.nombre if tratamiento else ""
-        if not descripcion:
-            raise CobranzaError("Cada concepto necesita una descripción")
-
-        db.session.add(CotizacionConcepto(
+        concepto = CotizacionConcepto(
             tenant_id=tenant_id,
             cotizacion_id=cotizacion.id,
             tratamiento_id=tratamiento.id if tratamiento else None,
+            especialista_id=item["especialista_id"],
+            por_pieza=item["por_pieza"],
             descripcion=descripcion[:300],
             cantidad=cantidad,
             precio_unitario=precio,
@@ -232,13 +280,17 @@ def _construir_conceptos(tenant_id, cotizacion, conceptos_data,
                 else (item.get("comision_especialista_valor") or 0)
             ),
             orden=orden,
-        ))
+        )
+        db.session.add(concepto)
+        if dientes:
+            db.session.flush()
+            crear_dientes_de_concepto(tenant_id, user_id, concepto, dientes)
 
 
 def _aplicar_datos(tenant_id, cot, data):
     """Campos comunes entre crear y actualizar. No hace commit."""
     _validar_paciente(tenant_id, data["paciente_id"])
-    _validar_especialista(tenant_id, data.get("especialista_id"))
+    _validar_doctor_principal(tenant_id, data.get("especialista_id"))
     _validar_sucursal(tenant_id, data.get("sucursal_id"))
 
     # calcular_totales necesita el precio YA neto de cupón: se calcula aquí,
@@ -250,9 +302,11 @@ def _aplicar_datos(tenant_id, cot, data):
     # Se valida el tratamiento antes de resolver el cupón por la misma razón
     # que en _construir_conceptos: si no, un tratamiento_id inexistente sale
     # disfrazado de "el cupón no aplica".
+    # Doctor y piezas se validan aquí también, contra el paciente FINAL del
+    # payload, para que la cantidad (= piezas) entre al total.
     conceptos_netos = []
     for item in (data.get("conceptos") or []):
-        _validar_tratamiento(tenant_id, item.get("tratamiento_id"))
+        item = _preparar_concepto(tenant_id, data["paciente_id"], item)[0]
         conceptos_netos.append({
             **item,
             "precio_unitario": _resolver_cupon_concepto(
@@ -421,6 +475,7 @@ def _crear_cotizacion_intento(tenant_id, user_id, data):
     db.session.flush()
     _construir_conceptos(
         tenant_id, cot, data.get("conceptos") or [], data.get("descuento_tipo"),
+        user_id=user_id,
     )
     db.session.flush()
     if data.get("calendario") is not None:
@@ -445,12 +500,20 @@ def crear_cotizacion(tenant_id, user_id, data):
     raise CobranzaError("No se pudo asignar un folio a la cotización")
 
 
-def actualizar_cotizacion(tenant_id, cotizacion_id, data):
-    cot = obtener_cotizacion(tenant_id, cotizacion_id)
-    if cot.estatus not in ("borrador", "enviada"):
-        raise CobranzaError(
-            "Sólo se puede editar una cotización en borrador o enviada"
-        )
+def actualizar_cotizacion(tenant_id, cotizacion_id, data, user_id=None):
+    try:
+        # Con lock, igual que `aprobar_cotizacion`: una edición que corre
+        # junto a una aprobación espera a que ésta confirme y entonces ve el
+        # estatus nuevo, en vez de reescribir los conceptos de un plan que ya
+        # tiene bolsas.
+        cot = _cotizacion_para_pago(tenant_id, cotizacion_id)
+        if cot.estatus not in ("borrador", "enviada") or cot.doctores:
+            raise CobranzaError(
+                "Sólo se puede editar una cotización en borrador o enviada"
+            )
+    except Exception:
+        db.session.rollback()
+        raise
     try:
         # El borrado de los conceptos viejos va ANTES de _aplicar_datos, y no
         # después (que sería el orden "natural" de leer/validar y luego
@@ -467,12 +530,17 @@ def actualizar_cotizacion(tenant_id, cotizacion_id, data):
         # cot.conceptos, así que no necesita los renglones viejos vivos; y
         # todo este bloque ya vive dentro de un try/except con rollback, así
         # que un fallo posterior al borrado no deja nada a medias.
+        # Las piezas del odontograma se borran antes que los conceptos: la FK
+        # es SET NULL y dejaría filas huérfanas.
+        from app.crm.odontograma import reemplazar_dientes_de_cotizacion
+        reemplazar_dientes_de_cotizacion(tenant_id, cot)
         for concepto in list(cot.conceptos):
             db.session.delete(concepto)
         db.session.flush()
         _aplicar_datos(tenant_id, cot, data)
         _construir_conceptos(
             tenant_id, cot, data.get("conceptos") or [], data.get("descuento_tipo"),
+            user_id=user_id,
         )
         db.session.flush()
         if data.get("calendario") is not None:
@@ -503,7 +571,7 @@ def eliminar_cotizacion(tenant_id, user_id, cotizacion_id):
     try:
         cot = obtener_cotizacion(tenant_id, cotizacion_id)
 
-        ingreso_ids = [p.ingreso_id for p in cot.pagos if p.ingreso_id]
+        ingreso_ids = [i.id for p in cot.pagos for i in _ingresos_de(p)]
         ingreso_ids += [d.ingreso_id for d in cot.devoluciones if d.ingreso_id]
 
         for ingreso_id in ingreso_ids:
@@ -543,6 +611,7 @@ def eliminar_cotizacion(tenant_id, user_id, cotizacion_id):
         # cobranza_devoluciones.ingreso_id apuntan a ingresos.id, y en MySQL
         # borrar el Ingreso con esas filas aún ligadas violaría la restricción.
         for pago in list(cot.pagos):
+            pago.enlaces.clear()
             pago.ingreso_id = None
         for dev in list(cot.devoluciones):
             dev.ingreso_id = None
@@ -579,23 +648,117 @@ def eliminar_cotizacion(tenant_id, user_id, cotizacion_id):
         raise
 
 
-def comision_doctor_total(cot):
-    """Comisión del especialista sobre la cotización completa.
+def comision_de_conceptos(cot, conceptos):
+    """Comisión del especialista sobre `conceptos` de la cotización.
 
-    El descuento se prorratea entre los conceptos antes de aplicar el
-    porcentaje; las comisiones de monto fijo se multiplican por la cantidad.
+    El descuento se prorratea con el factor del plan completo (total / Σ
+    importe de TODOS los conceptos) antes de aplicar el porcentaje; las
+    comisiones de monto fijo se multiplican por la cantidad.
     """
     suma_conceptos = round(sum(c.importe for c in cot.conceptos), 2)
     factor = (cot.total / suma_conceptos) if suma_conceptos else 0
 
     comision = 0.0
-    for c in cot.conceptos:
+    for c in conceptos:
         valor = c.comision_especialista_valor or 0
         if c.comision_especialista_tipo == "porcentaje":
             comision += c.importe * factor * valor / 100
         else:
             comision += valor * (c.cantidad or 1)
     return round(comision, 2)
+
+
+def comision_doctor_total(cot):
+    """Comisión del especialista sobre la cotización completa."""
+    return comision_de_conceptos(cot, cot.conceptos)
+
+
+def crear_bolsas(cot):
+    """Agrupa los conceptos por doctor en bolsas (orden de primera aparición).
+
+    `monto_asignado` reparte `cot.total` en proporción al importe; la última
+    bolsa toma el resto para que Σ == total exacto. `comision_total` es la
+    fórmula de `comision_doctor_total` sobre sus conceptos y
+    `cot.comision_doctor_total` queda como Σ de las bolsas. No hace commit.
+    """
+    grupos = {}
+    for c in sorted(cot.conceptos, key=lambda c: c.orden):
+        grupos.setdefault(c.especialista_id, []).append(c)
+
+    importe_total = round(sum(c.importe for c in cot.conceptos), 2)
+    bolsas = []
+    acumulado = 0.0
+    for orden, (especialista_id, conceptos) in enumerate(grupos.items()):
+        if orden == len(grupos) - 1:
+            monto = round(cot.total - acumulado, 2)
+        elif importe_total:
+            importe = sum(c.importe for c in conceptos)
+            monto = round(cot.total * importe / importe_total, 2)
+        else:
+            monto = 0.0
+        acumulado = round(acumulado + monto, 2)
+        bolsa = CotizacionDoctor(
+            tenant_id=cot.tenant_id,
+            cotizacion=cot,
+            especialista_id=especialista_id,
+            monto_asignado=monto,
+            comision_total=comision_de_conceptos(cot, conceptos),
+            orden=orden,
+        )
+        db.session.add(bolsa)
+        for c in conceptos:
+            c.bolsa = bolsa
+        bolsas.append(bolsa)
+
+    cot.comision_doctor_total = round(sum(b.comision_total for b in bolsas), 2)
+    return bolsas
+
+
+def _recalcular_comisiones_bolsas(cot):
+    """Recalcula la comisión de TODAS las bolsas desde sus conceptos (un
+    ajuste manual previo se pierde, igual que antes con el plan completo).
+    `cot.comision_doctor_total` queda como Σ de las bolsas."""
+    for bolsa in cot.doctores:
+        bolsa.comision_total = comision_de_conceptos(
+            cot, [c for c in cot.conceptos if c.bolsa is bolsa],
+        )
+    cot.comision_doctor_total = round(
+        sum(b.comision_total for b in cot.doctores), 2,
+    )
+
+
+def _ubicar_en_bolsa(cot, concepto, incremento):
+    """Liga el concepto agregado a la bolsa de su doctor si hay exactamente
+    una; si no, abre una bolsa nueva al final. La bolsa absorbe el incremento
+    del total del plan.
+
+    Un plan aprobado sin bolsas es un dato inconsistente (la aprobación y el
+    backfill siempre las crean). No se inventan aquí: una bolsa nueva sólo
+    con el incremento dejaría Σ monto_asignado != total, y recrearlas todas
+    con `crear_bolsas` repartiría de nuevo el total sin saber qué abonos ya
+    cobró cada doctor. Se rechaza y la transacción se revierte."""
+    bolsas = list(cot.doctores)
+    if not bolsas:
+        raise CobranzaError(
+            "El plan no tiene doctores asignados (bolsas); requiere revisión "
+            "administrativa antes de agregarle conceptos"
+        )
+    mismas = [b for b in bolsas if b.especialista_id == concepto.especialista_id]
+    if len(mismas) == 1:
+        bolsa = mismas[0]
+    else:
+        bolsa = CotizacionDoctor(
+            tenant_id=cot.tenant_id,
+            cotizacion=cot,
+            especialista_id=concepto.especialista_id,
+            monto_asignado=0,
+            comision_total=0,
+            orden=max((b.orden for b in bolsas), default=-1) + 1,
+        )
+        db.session.add(bolsa)
+    bolsa.monto_asignado = round((bolsa.monto_asignado or 0) + incremento, 2)
+    concepto.bolsa = bolsa
+    return bolsa
 
 
 def esta_vencida(cot, hoy=None):
@@ -607,13 +770,34 @@ def esta_vencida(cot, hoy=None):
 
 def aprobar_cotizacion(tenant_id, user_id, cotizacion_id, sucursal_id=None):
     """Congela la comisión y genera el calendario. A partir de aquí no se edita."""
-    cot = obtener_cotizacion(tenant_id, cotizacion_id)
+    try:
+        return _aprobar_cotizacion(tenant_id, user_id, cotizacion_id, sucursal_id)
+    except Exception:
+        # Suelta el lock de `_cotizacion_para_pago` también cuando la
+        # validación rechaza la aprobación.
+        db.session.rollback()
+        raise
+
+
+def _aprobar_cotizacion(tenant_id, user_id, cotizacion_id, sucursal_id):
+    # Con lock (SELECT ... FOR UPDATE): dos aprobaciones simultáneas se
+    # serializan y la segunda ve el estatus "aprobada" de la primera. Sin él,
+    # ambas veían "enviada" y cada una creaba su juego de bolsas (monto
+    # asignado y comisión duplicados).
+    cot = _cotizacion_para_pago(tenant_id, cotizacion_id)
     if cot.estatus not in ("borrador", "enviada"):
         raise CobranzaError("Sólo se puede aprobar una cotización en borrador o enviada")
+    if cot.doctores:
+        # Defensa adicional: un plan que ya tiene bolsas ya fue aprobado.
+        # Crear otras duplicaría el dinero asignado a cada doctor.
+        raise CobranzaError("La cotización ya fue aprobada")
     if not cot.conceptos:
         raise CobranzaError("La cotización necesita al menos un concepto")
     if not cot.fecha_primer_pago:
         raise CobranzaError("Captura la fecha del primer pago antes de aprobar")
+    for concepto in cot.conceptos:
+        if concepto.especialista_id is None:
+            raise CobranzaError(f"Falta el doctor de {concepto.descripcion}")
 
     if sucursal_id is not None:
         _validar_sucursal(tenant_id, sucursal_id, activa=True)
@@ -668,7 +852,8 @@ def aprobar_cotizacion(tenant_id, user_id, cotizacion_id, sucursal_id=None):
 
         # El número de parcialidades queda fijo aunque se haya capturado por monto.
         cot.num_parcialidades = sum(1 for f in filas if f["numero"] >= 1)
-        cot.comision_doctor_total = comision_doctor_total(cot)
+        # Bolsas por doctor: congelan la comisión (Σ en comision_doctor_total).
+        crear_bolsas(cot)
         cot.estatus = "aprobada"
         cot.aprobada_por = user_id
         cot.aprobada_at = datetime.now(timezone.utc)
@@ -807,20 +992,18 @@ def agregar_concepto(tenant_id, user_id, cotizacion_id, data):
         # _construir_conceptos y _aplicar_datos: si no, un tratamiento_id
         # inexistente sale disfrazado de "el cupón no aplica a este
         # tratamiento" en vez de "Tratamiento no encontrado".
+        # Mismas reglas de doctor y piezas que al crear la cotización.
+        data, tratamiento, descripcion, dientes = _preparar_concepto(
+            tenant_id, cot.paciente_id, data,
+            mensaje_sin_descripcion="El concepto necesita una descripción",
+        )
         cantidad = data.get("cantidad") or 1
-        precio = data.get("precio_unitario") or 0
-        tratamiento = _validar_tratamiento(tenant_id, data.get("tratamiento_id"))
         cupon_id, precio, descuento_monto = _resolver_cupon_concepto(
             tenant_id, data, cot.fecha, cot.descuento_tipo,
         )
-        descripcion = (data.get("descripcion") or "").strip()
-        if not descripcion:
-            descripcion = tratamiento.nombre if tratamiento else ""
-        if not descripcion:
-            raise CobranzaError("El concepto necesita una descripción")
 
         orden = max((c.orden for c in cot.conceptos), default=-1) + 1
-        db.session.add(CotizacionConcepto(
+        concepto = CotizacionConcepto(
             tenant_id=tenant_id,
             # Se asocia por la relación, no por la FK cruda: así el concepto
             # nuevo entra a la colección `cot.conceptos` ya cargada en memoria
@@ -828,6 +1011,8 @@ def agregar_concepto(tenant_id, user_id, cotizacion_id, data):
             # de totales de abajo lo ve sin necesitar un expire/refresh.
             cotizacion=cot,
             tratamiento_id=tratamiento.id if tratamiento else None,
+            especialista_id=data["especialista_id"],
+            por_pieza=data["por_pieza"],
             descripcion=descripcion[:300],
             cantidad=cantidad,
             precio_unitario=precio,
@@ -847,8 +1032,12 @@ def agregar_concepto(tenant_id, user_id, cotizacion_id, data):
                 else (data.get("comision_especialista_valor") or 0)
             ),
             orden=orden,
-        ))
+        )
+        db.session.add(concepto)
         db.session.flush()
+        if dientes:
+            from app.crm.odontograma import crear_dientes_de_concepto
+            crear_dientes_de_concepto(tenant_id, user_id, concepto, dientes)
 
         # Recalcula totales respetando el descuento vigente.
         conceptos_dicts = [
@@ -875,7 +1064,8 @@ def agregar_concepto(tenant_id, user_id, cotizacion_id, data):
 
         cot.subtotal = subtotal
         cot.total = total_nuevo
-        cot.comision_doctor_total = comision_doctor_total(cot)
+        _ubicar_en_bolsa(cot, concepto, delta)
+        _recalcular_comisiones_bolsas(cot)
         db.session.flush()
         _recalcular_cascada(cot)
 
@@ -968,12 +1158,21 @@ def fechas_abono_por_parcialidad(cot):
     return fechas
 
 
-def _etiqueta_abono(cot, pago, asignaciones):
+def _etiqueta_abono(cot, pago, asignaciones, bolsa=None):
     """Etiqueta legible del abono en el EDR.
 
     Un mismo abono puede cubrir el anticipo y una o varias parcialidades; la
-    etiqueta lo dice todo en vez de quedarse sólo con el anticipo.
+    etiqueta lo dice todo en vez de quedarse sólo con el anticipo. Con
+    `bolsa` (plan de varios doctores) agrega " · <doctor>".
     """
+    etiqueta = _etiqueta_abono_base(cot, pago, asignaciones)
+    if bolsa is None:
+        return etiqueta
+    doctor = bolsa.especialista.nombre if bolsa.especialista else "Sin doctor"
+    return f"{etiqueta} · {doctor}"
+
+
+def _etiqueta_abono_base(cot, pago, asignaciones):
     numeros = [
         programado.numero
         for pago_asignado, programado, _monto in asignaciones
@@ -994,8 +1193,93 @@ def _etiqueta_abono(cot, pago, asignaciones):
     return f"{cot.folio} · {detalle}"
 
 
+def _ingresos_de(pago):
+    """Ingresos del abono leídos de los enlaces (siempre al día en la sesión,
+    a diferencia de la relación viewonly `Pago.ingresos`)."""
+    return [e.ingreso for e in pago.enlaces if e.ingreso is not None]
+
+
+def _ingresos_de_bolsa(cot, bolsa):
+    """Ingresos ya ligados a la bolsa, leídos de los enlaces de los pagos del
+    plan (las relaciones viewonly se quedan viejas dentro de la transacción).
+
+    Con una sola bolsa, un enlace sin bolsa (dato heredado) también es suyo:
+    no hay otro doctor a quien atribuirlo.
+    """
+    unica = len(cot.doctores) == 1
+    return [
+        e.ingreso
+        for p in cot.pagos
+        for e in p.enlaces
+        if e.ingreso is not None
+        and (e.bolsa is bolsa or (unica and e.bolsa is None))
+    ]
+
+
+def repartir_abono(cot, monto):
+    """Reparte `monto` entre las bolsas en proporción a lo que le falta cobrar
+    a cada una (spec §6.6). Pura: no escribe nada.
+
+    Lo histórico cuenta como cobrado (atribuido por `monto_asignado / total`)
+    aunque no tenga ingreso. Devuelve `[(bolsa, monto_b)]` sin montos <= 0 y
+    con Σ == `monto` exacto al centavo.
+    """
+    monto = round(monto, 2)
+    total = cot.total or 0
+    historico = sum(p.monto for p in cot.pagos if p.historico)
+    bolsas = sorted(cot.doctores, key=lambda b: b.orden)
+
+    def repartido(b):
+        propio = sum(i.monto for i in _ingresos_de_bolsa(cot, b))
+        return propio + (historico * b.monto_asignado / total if total else 0)
+
+    # Pendientes a centavos: un residuo de float (1e-13) no debe dejar activa
+    # a una bolsa ya cobrada, y un centavo pendiente sí va a quien lo debe.
+    pend = [
+        (b, round(max(0.0, b.monto_asignado - repartido(b)), 2)) for b in bolsas
+    ]
+    base = round(sum(p for _, p in pend), 2)
+    if base <= 0:
+        pend = [(b, b.monto_asignado) for b in bolsas]
+        base = sum(p for _, p in pend)
+    activos = [(b, p) for b, p in pend if p > 0]
+
+    salida, acumulado = [], 0.0
+    for k, (b, p) in enumerate(activos):
+        restante = round(monto - acumulado, 2)
+        if k == len(activos) - 1:
+            m = restante
+        else:
+            # Topado en lo que queda: el redondeo de varios centavos nunca
+            # deja a la última bolsa con un monto negativo.
+            m = min(round(monto * p / base, 2), restante)
+        acumulado = round(acumulado + m, 2)
+        if m > 0:
+            salida.append((b, m))
+    return salida
+
+
+def _comision_bolsa(cot, bolsa, monto_nuevo):
+    """Comisión del ingreso nuevo de la bolsa: acumulado sobre SU dinero (sin
+    históricos) contra su `comision_total`, menos lo ya generado. Nunca
+    negativa y nunca pasa del total de la bolsa."""
+    if not bolsa.monto_asignado:
+        return 0.0
+    propios = _ingresos_de_bolsa(cot, bolsa)
+    cobrado = round(sum(i.monto for i in propios) + monto_nuevo, 2)
+    objetivo = round(
+        (bolsa.comision_total or 0) * min(1.0, cobrado / bolsa.monto_asignado), 2,
+    )
+    ya_generada = round(sum((i.comision_doctor or 0) for i in propios), 2)
+    return max(0.0, round(objetivo - ya_generada, 2))
+
+
 def _comision_doctor_del_pago(cot, pago):
-    """Prorrateo acumulado que absorbe centavos sin exceder la comisión total."""
+    """Prorrateo acumulado que absorbe centavos sin exceder la comisión total.
+
+    Fórmula del plan completo; sólo la usan los planes sin bolsas (datos
+    heredados). Con bolsas, ver `_comision_bolsa`.
+    """
     if not cot.total:
         return 0.0
     pagos_normales = [p for p in cot.pagos if not p.historico]
@@ -1004,51 +1288,110 @@ def _comision_doctor_del_pago(cot, pago):
         (cot.comision_doctor_total or 0) * (monto_acumulado / cot.total), 2,
     )
     ya_generada = round(sum(
-        (p.ingreso.comision_doctor or 0)
-        for p in pagos_normales
-        if p is not pago and p.ingreso is not None
+        (i.comision_doctor or 0)
+        for p in pagos_normales if p is not pago
+        for i in _ingresos_de(p)
     ), 2)
     return max(0.0, round(objetivo_acumulado - ya_generada, 2))
 
 
-def _crear_ingreso(cot, pago, asignaciones, metodo, sucursal_id=None):
-    """Registra el abono en el EDR dentro de la transacción del pago.
+def _crear_ingresos(cot, pago, asignaciones, metodo, sucursal_id=None):
+    """Registra el abono en el EDR dentro de la transacción del pago: un
+    Ingreso por bolsa de doctor (spec §6.6), todos en una misma visita.
 
     `sucursal_id` llega del turno de quien cobra. Default None para no romper a
     ningún llamador que todavía no la conozca.
+
+    Un plan sin bolsas (datos heredados) genera, como siempre, un solo ingreso
+    con el doctor del plan y la fórmula acumulada del plan completo.
     """
+    import secrets
+
     from app.crm.services import sincronizar_visita_ingreso
-    from app.edr.models import Ingreso
+    from app.edr.services import repartir_proporcional
 
     comision_bancaria = round(
         pago.monto * ((metodo.comision_pct or 0) if metodo else 0) / 100, 2,
     )
-    principal = max(cot.conceptos, key=lambda c: c.importe, default=None)
+    bolsas = list(cot.doctores)
+
+    if not bolsas:
+        renglones = [(None, pago.monto, cot.especialista_id,
+                      _comision_doctor_del_pago(cot, pago), cot.conceptos)]
+    else:
+        varias = len(bolsas) > 1
+        renglones = []
+        for bolsa, monto in repartir_abono(cot, pago.monto):
+            renglones.append((
+                bolsa, monto,
+                bolsa.especialista_id,
+                _comision_bolsa(cot, bolsa, monto),
+                [c for c in cot.conceptos if c.bolsa is bolsa]
+                if varias else cot.conceptos,
+            ))
+
+    if not renglones:
+        raise CobranzaError("No se pudo repartir el abono entre los doctores")
+    bancarias = repartir_proporcional(
+        comision_bancaria, [monto for _, monto, *_ in renglones],
+    )
+    visita_uid = secrets.token_hex(16) if len(renglones) > 1 else None
+
+    ingresos = []
+    for (bolsa, monto, especialista_id, comision, conceptos), bancaria in zip(
+        renglones, bancarias,
+    ):
+        principal = max(conceptos, key=lambda c: c.importe, default=None)
+        ingreso = _nuevo_ingreso_de_abono(
+            cot, pago,
+            nombre_tratamiento=_etiqueta_abono(
+                cot, pago, asignaciones,
+                bolsa=bolsa if len(bolsas) > 1 else None,
+            ),
+            especialista_id=especialista_id,
+            sucursal_id=sucursal_id,
+            monto=monto,
+            comision_bancaria=bancaria,
+            comision_doctor=comision,
+            tipo_servicio=principal.tipo_servicio if principal else "clinico",
+            visita_uid=visita_uid,
+        )
+        db.session.flush()
+        pago.enlaces.append(CobranzaPagoIngreso(
+            tenant_id=cot.tenant_id, ingreso=ingreso, bolsa=bolsa,
+        ))
+        ingresos.append(ingreso)
+    # Columna deprecada, escrita sólo cuando el abono tiene UN ingreso: así un
+    # rollback del código (o el downgrade de la migración) sigue viendo el
+    # ingreso de los abonos de un solo doctor. Un abono repartido entre varios
+    # doctores no cabe en el esquema viejo y la deja en NULL. Los borrados
+    # (`eliminar_pago`, `eliminar_cotizacion`) la sueltan antes de borrar.
+    pago.ingreso_id = ingresos[0].id if len(ingresos) == 1 else None
+    db.session.flush()
+    # Una visita por abono: la función agrupa por `visita_uid`.
+    sincronizar_visita_ingreso(ingresos[0])
+    return ingresos
+
+
+def _nuevo_ingreso_de_abono(cot, pago, **campos):
+    from app.edr.models import Ingreso
 
     ingreso = Ingreso(
         tenant_id=cot.tenant_id,
         fecha=pago.fecha,
         tratamiento_id=None,
-        nombre_tratamiento=_etiqueta_abono(cot, pago, asignaciones),
         paciente=cot.paciente.nombre if cot.paciente else "Paciente",
         paciente_id=cot.paciente_id,
-        especialista_id=cot.especialista_id,
-        sucursal_id=sucursal_id,
         metodo_pago_id=pago.metodo_pago_id,
-        monto=pago.monto,
-        comision_bancaria=comision_bancaria,
-        comision_doctor=_comision_doctor_del_pago(cot, pago),
-        tipo_servicio=principal.tipo_servicio if principal else "clinico",
         # Todavía no se factura: el ingreso nace sin factura y `agrupar_en_ticket`
         # lo marca al agruparlo. OJO: `factura` NO es el candado del plan (ése lo
         # aplica `ingreso_bloqueado_para_factura`), es la llave del cálculo de
         # IVA en app/facturacion/iva.py.
         factura=False,
         comentarios=f"Plan de pagos {cot.folio}",
+        **campos,
     )
     db.session.add(ingreso)
-    db.session.flush()
-    sincronizar_visita_ingreso(ingreso)
     return ingreso
 
 
@@ -1117,8 +1460,8 @@ def registrar_pago(tenant_id, user_id, cotizacion_id, data):
 
         asignaciones = _recalcular_cascada(cot)
         if not pago.historico:
-            pago.ingreso = _crear_ingreso(cot, pago, asignaciones, metodo,
-                                          sucursal_id=data.get("sucursal_id"))
+            _crear_ingresos(cot, pago, asignaciones, metodo,
+                            sucursal_id=data.get("sucursal_id"))
         if saldo(cot) <= TOLERANCIA:
             _marcar_liquidada(cot)
         db.session.commit()
@@ -1148,7 +1491,9 @@ def registrar_pago(tenant_id, user_id, cotizacion_id, data):
 
 
 def eliminar_pago(tenant_id, user_id, pago_id):
-    """Borra un abono no liquidado, su Ingreso y recalcula el calendario."""
+    """Borra un abono no liquidado, TODOS sus Ingresos (uno por bolsa) con sus
+    visitas y recalcula el calendario. Si algún ingreso ya está en un ticket o
+    tiene la comisión pagada, no se borra nada."""
     from app.crm.services import eliminar_visita_ingreso
     from app.edr.models import Ingreso, PagoComisionIngreso
 
@@ -1164,24 +1509,29 @@ def eliminar_pago(tenant_id, user_id, pago_id):
                 "No se puede eliminar un pago de un plan liquidado"
             )
 
-        ingreso = db.session.get(Ingreso, pago.ingreso_id) if pago.ingreso_id else None
-        if ingreso is not None and ingreso.ticket_id:
-            raise CobranzaError("Ese abono ya está en un ticket de facturación")
-        if ingreso is not None and PagoComisionIngreso.query.filter_by(
-            tenant_id=tenant_id, ingreso_id=ingreso.id,
-        ).first():
-            raise CobranzaError(
-                "La comisión de ese abono ya fue pagada; revierte primero "
-                "el pago al doctor"
-            )
+        ingresos = _ingresos_de(pago)
+        for ingreso in ingresos:
+            if ingreso.ticket_id:
+                raise CobranzaError("Ese abono ya está en un ticket de facturación")
+            if PagoComisionIngreso.query.filter_by(
+                tenant_id=tenant_id, ingreso_id=ingreso.id,
+            ).first():
+                raise CobranzaError(
+                    "La comisión de ese abono ya fue pagada; revierte primero "
+                    "el pago al doctor"
+                )
 
         registrar_auditoria(
             tenant_id, user_id, "eliminar_pago", cot, monto=pago.monto,
             detalle={"pago_id": pago_id},
         )
 
+        # Columna deprecada: suelta la FK vieja antes de borrar los ingresos
+        # (en MySQL el orden del DELETE ya no lo impone ninguna relación).
+        pago.ingreso_id = None
+        db.session.flush()
         db.session.delete(pago)
-        if ingreso is not None:
+        for ingreso in ingresos:
             eliminar_visita_ingreso(tenant_id, ingreso.id)
             db.session.delete(ingreso)
         db.session.flush()
@@ -1207,31 +1557,52 @@ def devolvible(cot):
     return round(cobrado - ya_devuelto, 2)
 
 
+def _comision_revertida(tenant_id, ingresos):
+    """Comisión ya revertida (por devoluciones previas) sobre `ingresos`."""
+    from app.cobranza.models import ComisionReversion
+
+    ids = [i.id for i in ingresos]
+    if not ids:
+        return 0.0
+    return round(sum(
+        r.monto for r in ComisionReversion.query.filter(
+            ComisionReversion.tenant_id == tenant_id,
+            ComisionReversion.ingreso_id.in_(ids),
+        ).all()
+    ), 2)
+
+
+def reversion_comision_bolsa(cot, bolsa, monto):
+    """Comisión de la bolsa a revertir por una devolución de `monto` (spec
+    §6.8): prorratea su `comision_total` sobre el total del plan, topada en
+    lo que la bolsa devengó menos lo ya revertido de ella."""
+    if not cot.total:
+        return 0.0
+    objetivo = round((bolsa.comision_total or 0) * monto / cot.total, 2)
+    ingresos = _ingresos_de_bolsa(cot, bolsa)
+    devengada = round(sum((i.comision_doctor or 0) for i in ingresos), 2)
+    revertida = _comision_revertida(cot.tenant_id, ingresos)
+    return max(0.0, min(objetivo, round(devengada - revertida, 2)))
+
+
 def reversion_comision(cot, monto):
     """Comisión del doctor a revertir por una devolución de `monto`.
 
-    Prorratea sobre el total del plan, pero nunca revierte más comisión de la
-    que el plan llegó a devengar (descontando lo ya revertido por devoluciones
-    previas, vía `ComisionReversion`).
+    Con bolsas es la suma de `reversion_comision_bolsa`. Un plan heredado sin
+    bolsas prorratea sobre el total del plan, pero nunca revierte más comisión
+    de la que el plan llegó a devengar (descontando lo ya revertido por
+    devoluciones previas, vía `ComisionReversion`).
     """
-    from app.cobranza.models import ComisionReversion
-
     if not cot.total:
         return 0.0
-    objetivo = round((cot.comision_doctor_total or 0) * (monto / cot.total), 2)
-    devengada = round(sum(
-        (p.ingreso.comision_doctor or 0)
-        for p in cot.pagos if p.ingreso is not None
-    ), 2)
-    ingreso_ids = [p.ingreso.id for p in cot.pagos if p.ingreso is not None]
-    revertida = 0.0
-    if ingreso_ids:
-        revertida = round(sum(
-            r.monto for r in ComisionReversion.query.filter(
-                ComisionReversion.tenant_id == cot.tenant_id,
-                ComisionReversion.ingreso_id.in_(ingreso_ids),
-            ).all()
+    if cot.doctores:
+        return round(sum(
+            reversion_comision_bolsa(cot, b, monto) for b in cot.doctores
         ), 2)
+    objetivo = round((cot.comision_doctor_total or 0) * (monto / cot.total), 2)
+    ingresos_plan = [i for p in cot.pagos for i in _ingresos_de(p)]
+    devengada = round(sum((i.comision_doctor or 0) for i in ingresos_plan), 2)
+    revertida = _comision_revertida(cot.tenant_id, ingresos_plan)
     return max(0.0, min(objetivo, round(devengada - revertida, 2)))
 
 
@@ -1306,19 +1677,27 @@ def _revertir_comision_doctor(tenant_id, cot, devolucion, monto_devuelto):
     """Reparte la comisión a revertir (por `monto_devuelto`) sobre los abonos
     del plan, oldest-first, creando filas ComisionReversion. Marca cada tramo
     como pagada_al_revertir según si el ingreso del abono ya estaba liquidado.
+
+    Con bolsas, cada bolsa revierte su `reversion_comision_bolsa` sólo sobre
+    sus propios ingresos (spec §6.8). Sin bolsas (plan heredado), el monto de
+    `reversion_comision` se reparte sobre todos los ingresos del plan.
     """
     from app.cobranza.models import ComisionReversion
     from app.edr.models import PagoComisionIngreso
 
-    R = round(reversion_comision(cot, monto_devuelto), 2)
-    if R <= 0:
+    # Calcular antes de escribir: las filas nuevas de esta devolución no deben
+    # contar como "ya revertido" (autoflush) al calcular otra bolsa.
+    if cot.doctores:
+        objetivos = [
+            (b, round(reversion_comision_bolsa(cot, b, monto_devuelto), 2))
+            for b in cot.doctores
+        ]
+    else:
+        objetivos = [(None, round(reversion_comision(cot, monto_devuelto), 2))]
+    if all(R <= 0 for _, R in objetivos):
         return
 
-    # Ingresos de abono del plan (con comisión), oldest-first.
-    abonos = [
-        p.ingreso for p in sorted(cot.pagos, key=lambda p: (p.fecha, p.id or 0))
-        if p.ingreso is not None and (p.ingreso.comision_doctor or 0) > 0
-    ]
+    pagos = sorted(cot.pagos, key=lambda p: (p.fecha, p.id or 0))
     liquidados = {
         f.ingreso_id
         for f in PagoComisionIngreso.query.filter_by(tenant_id=tenant_id).all()
@@ -1328,22 +1707,38 @@ def _revertir_comision_doctor(tenant_id, cot, devolucion, monto_devuelto):
     for r in ComisionReversion.query.filter_by(tenant_id=tenant_id).all():
         previas[r.ingreso_id] = previas.get(r.ingreso_id, 0) + r.monto
 
-    restante = R
-    for ing in abonos:
-        if restante <= 0:
-            break
-        disponible = round((ing.comision_doctor or 0) - previas.get(ing.id, 0), 2)
-        if disponible <= 0:
+    for bolsa, R in objetivos:
+        if R <= 0:
             continue
-        tramo = round(min(restante, disponible), 2)
-        db.session.add(ComisionReversion(
-            tenant_id=tenant_id,
-            devolucion_id=devolucion.id,
-            ingreso_id=ing.id,
-            monto=tramo,
-            pagada_al_revertir=(ing.id in liquidados),
-        ))
-        restante = round(restante - tramo, 2)
+        propios = (
+            None if bolsa is None
+            else {id(i) for i in _ingresos_de_bolsa(cot, bolsa)}
+        )
+        # Ingresos de abono de la bolsa (con comisión), oldest-first.
+        abonos = [
+            i for p in pagos for i in _ingresos_de(p)
+            if (i.comision_doctor or 0) > 0
+            and (propios is None or id(i) in propios)
+        ]
+        restante = R
+        for ing in abonos:
+            if restante <= 0:
+                break
+            disponible = round(
+                (ing.comision_doctor or 0) - previas.get(ing.id, 0), 2,
+            )
+            if disponible <= 0:
+                continue
+            tramo = round(min(restante, disponible), 2)
+            db.session.add(ComisionReversion(
+                tenant_id=tenant_id,
+                devolucion_id=devolucion.id,
+                ingreso_id=ing.id,
+                monto=tramo,
+                pagada_al_revertir=(ing.id in liquidados),
+            ))
+            previas[ing.id] = previas.get(ing.id, 0) + tramo
+            restante = round(restante - tramo, 2)
 
 
 def total_pagado_devuelto(cot):
@@ -1395,12 +1790,21 @@ def absorber_ajuste_de_comision(ingreso, delta):
     del total. Subiendo el total por el mismo delta, el ajuste se queda en el
     abono editado y los siguientes siguen generando lo suyo.
 
+    Con bolsas, el delta también sube la `comision_total` de la bolsa del
+    ingreso (`_comision_bolsa` reparte contra ella), y Σ bolsas sigue igual al
+    total del plan.
+
     No hace nada si el ingreso no es el abono de un plan.
     """
     pago = getattr(ingreso, "cobranza_pago", None)
     if pago is None or pago.cotizacion is None:
         return None
     cot = pago.cotizacion
+    enlace = next((e for e in pago.enlaces if e.ingreso_id == ingreso.id), None)
+    if enlace is not None and enlace.bolsa is not None:
+        enlace.bolsa.comision_total = max(
+            0.0, round((enlace.bolsa.comision_total or 0) + delta, 2),
+        )
     cot.comision_doctor_total = max(
         0.0, round((cot.comision_doctor_total or 0) + delta, 2),
     )
@@ -1427,14 +1831,18 @@ def agrupar_en_ticket(cot):
     if not sucursal:
         raise CobranzaError("Selecciona una sucursal activa para poder facturar")
 
+    # Todos los ingresos de todos los abonos (uno por bolsa), en orden
+    # (fecha, pago, bolsa.orden).
     ingresos = [
-        db.session.get(Ingreso, pago.ingreso_id)
+        enlace.ingreso
         for pago in sorted(cot.pagos, key=lambda p: (p.fecha, p.id or 0))
-        if pago.ingreso_id
-    ]
-    ingresos = [
-        ingreso for ingreso in ingresos
-        if ingreso is not None and ingreso.tenant_id == cot.tenant_id
+        for enlace in sorted(
+            pago.enlaces,
+            key=lambda e: (e.bolsa.orden if e.bolsa is not None else -1,
+                           e.ingreso_id or 0),
+        )
+        if enlace.ingreso is not None
+        and enlace.ingreso.tenant_id == cot.tenant_id
     ]
     if not ingresos:
         return None
@@ -1487,7 +1895,7 @@ def _aviso_abonos_historicos(cot):
     de lo cobrado no es un éxito limpio: el paciente recibe el link y se
     encuentra con menos de lo que pagó.
     """
-    cubierto = round(sum(p.monto for p in cot.pagos if p.ingreso_id), 2)
+    cubierto = round(sum(p.monto for p in cot.pagos if p.enlaces), 2)
     cobrado = total_pagado(cot)
     faltante = round(cobrado - cubierto, 2)
     if faltante <= TOLERANCIA:
@@ -1522,9 +1930,10 @@ def procesar_facturacion_liquidacion(tenant_id, cotizacion_id):
     # Si ya se cerró, un retry es una lectura idempotente.
     if cot.facturacion_estado in ("completada", "parcial_historicos"):
         ticket_ids = {
-            pago.ingreso.ticket_id
+            ingreso.ticket_id
             for pago in cot.pagos
-            if pago.ingreso is not None and pago.ingreso.ticket_id
+            for ingreso in _ingresos_de(pago)
+            if ingreso.ticket_id
         }
         resultado = {
             "estado": cot.facturacion_estado,
@@ -1614,16 +2023,21 @@ def registrar_auditoria(tenant_id, user_id, accion, cot, *, monto=None, detalle=
     ))
 
 
-def reasignar_especialista(tenant_id, user_id, cotizacion_id, especialista_id):
-    """Asigna o cambia el especialista de una cotización ya en cobranza.
+def reasignar_especialista(tenant_id, user_id, cotizacion_id, especialista_id,
+                           cotizacion_doctor_id=None):
+    """Cambia el doctor de una bolsa de un plan ya en cobranza (spec §6.9).
 
-    Rellena los Ingresos del plan que se registraron SIN médico
+    Mueve la bolsa, sus conceptos y sus dientes `planeado` al doctor nuevo.
+    Rellena los Ingresos de esa bolsa que se registraron SIN médico
     (especialista_id NULL): su comisión ya estaba calculada, solo le da dueño.
     Un Ingreso que ya tenga otro médico NO se reescribe (al cambiar de A→B, lo
-    cobrado bajo A se conserva). No recalcula comision_doctor_total, que depende
-    de los conceptos, no del doctor.
+    cobrado bajo A se conserva) y el acumulado por bolsa evita que el doctor
+    nuevo reciba comisión retroactiva. No recalcula comisiones.
+
+    Con una sola bolsa `cotizacion_doctor_id` es opcional; con varias es
+    obligatorio. Un plan sin bolsas (heredado) solo cambia el doctor del plan.
     """
-    cot = obtener_cotizacion(tenant_id, cotizacion_id)
+    cot = _cotizacion_para_pago(tenant_id, cotizacion_id)
     if cot.estatus not in ("aprobada", "liquidada"):
         raise CobranzaError(
             "Solo se puede asignar el médico en un plan ya aprobado"
@@ -1632,13 +2046,49 @@ def reasignar_especialista(tenant_id, user_id, cotizacion_id, especialista_id):
         raise CobranzaError("Selecciona un especialista")
     _validar_especialista(tenant_id, especialista_id)
 
-    anterior_id = cot.especialista_id
-    huerfanos = _ingresos_sin_medico_del_plan(cot)
+    bolsas = list(cot.doctores)
+    if cotizacion_doctor_id is not None:
+        bolsa = next((b for b in bolsas if b.id == cotizacion_doctor_id), None)
+        if bolsa is None:
+            raise CobranzaNotFound("Doctor del plan no encontrado")
+    elif len(bolsas) > 1:
+        raise CobranzaError("Elige qué doctor del plan quieres cambiar")
+    else:
+        bolsa = bolsas[0] if bolsas else None
+    unica = len(bolsas) == 1
+
+    anterior_principal = cot.especialista_id
+    anterior_id = (
+        bolsa.especialista_id if bolsa is not None else anterior_principal
+    )
+    huerfanos = _ingresos_sin_medico_del_plan(cot, bolsa)
+    # Con una sola bolsa, un concepto sin bolsa (heredado) también es suyo.
+    conceptos = [] if bolsa is None else [
+        c for c in cot.conceptos
+        if c.bolsa is bolsa or (unica and c.bolsa is None)
+    ]
+    dientes = _dientes_planeados(tenant_id, conceptos)
+    a_mover = [
+        x for x in conceptos + dientes if x.especialista_id != especialista_id
+    ]
+
+    if bolsa is None:
+        # Plan heredado sin bolsas: los abonos se acreditan al doctor del plan.
+        nuevo_principal = especialista_id
+    else:
+        ids_movidos = {id(c) for c in conceptos}
+        conserva = any(
+            c.especialista_id == anterior_principal
+            for c in cot.conceptos if id(c) not in ids_movidos
+        )
+        nuevo_principal = anterior_principal if conserva else especialista_id
+
     # No-op solo si de verdad no hay nada que hacer: mismo médico y ningún
     # Ingreso huérfano. Si el plan ya tiene médico pero arrastra ingresos sin
     # médico (estado heredado de antes del backfill), re-confirmar el mismo
     # médico SÍ debe rellenarlos.
-    if anterior_id == especialista_id and not huerfanos:
+    if (anterior_id == especialista_id and not huerfanos and not a_mover
+            and nuevo_principal == anterior_principal):
         return cot
 
     def _nombre(eid):
@@ -1648,7 +2098,11 @@ def reasignar_especialista(tenant_id, user_id, cotizacion_id, especialista_id):
         return esp.nombre if esp else None
 
     try:
-        cot.especialista_id = especialista_id
+        cot.especialista_id = nuevo_principal
+        if bolsa is not None:
+            bolsa.especialista_id = especialista_id
+        for x in conceptos + dientes:
+            x.especialista_id = especialista_id
         for ingreso in huerfanos:
             ingreso.especialista_id = especialista_id
         registrar_auditoria(
@@ -1658,6 +2112,13 @@ def reasignar_especialista(tenant_id, user_id, cotizacion_id, especialista_id):
                 "a": especialista_id,
                 "de_nombre": _nombre(anterior_id),
                 "a_nombre": _nombre(especialista_id),
+                "cotizacion_doctor_id": bolsa.id if bolsa is not None else None,
+                "conceptos_movidos": sum(
+                    1 for c in conceptos if c in a_mover
+                ),
+                "dientes_movidos": sum(1 for d in dientes if d in a_mover),
+                "principal_de": anterior_principal,
+                "principal_a": nuevo_principal,
                 "ingresos_rellenados": len(huerfanos),
             },
         )
@@ -1668,15 +2129,39 @@ def reasignar_especialista(tenant_id, user_id, cotizacion_id, especialista_id):
     return cot
 
 
-def _ingresos_sin_medico_del_plan(cot):
+def _dientes_planeados(tenant_id, conceptos):
+    """Dientes del odontograma aún `planeado` que nacieron de `conceptos`."""
+    from app.crm.models import DienteTratamiento
+
+    ids = [c.id for c in conceptos if c.id is not None]
+    if not ids:
+        return []
+    return DienteTratamiento.query.filter(
+        DienteTratamiento.tenant_id == tenant_id,
+        DienteTratamiento.cotizacion_concepto_id.in_(ids),
+        DienteTratamiento.estatus == "planeado",
+    ).all()
+
+
+def _ingresos_sin_medico_del_plan(cot, bolsa=None):
     """Ingresos del plan (de pagos y devoluciones) con especialista_id NULL.
 
+    Con `bolsa`, de los abonos solo cuentan los ingresos de esa bolsa; las
+    devoluciones (sin bolsa) se rellenan como siempre. Sin bolsa (plan
+    heredado sin bolsas) cuentan todos los ingresos de abono del plan.
     Los pagos históricos no generan Ingreso, así que quedan fuera solos.
     """
     ingresos = []
-    for pago in cot.pagos:
-        if pago.ingreso is not None and pago.ingreso.especialista_id is None:
-            ingresos.append(pago.ingreso)
+    if bolsa is not None:
+        ingresos.extend(
+            i for i in _ingresos_de_bolsa(cot, bolsa)
+            if i.especialista_id is None
+        )
+    else:
+        for pago in cot.pagos:
+            ingresos.extend(
+                i for i in _ingresos_de(pago) if i.especialista_id is None
+            )
     for devolucion in cot.devoluciones:
         if (devolucion.ingreso is not None
                 and devolucion.ingreso.especialista_id is None):

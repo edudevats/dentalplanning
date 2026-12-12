@@ -115,11 +115,57 @@ class CotizacionConcepto(db.Model):
     cupon_id = db.Column(db.Integer, db.ForeignKey("cupones.id"), nullable=True)
     descuento_monto = db.Column(db.Float, nullable=False, default=0,
                                 server_default="0")
+    # Doctor por concepto y piezas dentales (ver spec dientes-y-doctor).
+    especialista_id = db.Column(
+        db.Integer, db.ForeignKey("especialistas.id"), nullable=True,
+    )
+    por_pieza = db.Column(db.Boolean, nullable=False, default=False,
+                          server_default="0")
+    cotizacion_doctor_id = db.Column(
+        db.Integer, db.ForeignKey("cotizacion_doctores.id"), nullable=True,
+    )
 
     cotizacion = db.relationship(
         "Cotizacion",
         backref=db.backref("conceptos", cascade="all, delete-orphan",
                            order_by="CotizacionConcepto.orden"),
+    )
+    especialista = db.relationship("Especialista")
+    bolsa = db.relationship(
+        "CotizacionDoctor",
+        backref=db.backref("conceptos", lazy="select"),
+    )
+
+
+class CotizacionDoctor(db.Model):
+    """Bolsa por doctor de un plan aprobado: monto asignado y comisión congelada."""
+    __tablename__ = "cotizacion_doctores"
+
+    id = db.Column(db.Integer, primary_key=True)
+    tenant_id = db.Column(db.Integer, db.ForeignKey("tenants.id"), nullable=False, index=True)
+    cotizacion_id = db.Column(
+        db.Integer, db.ForeignKey("cotizaciones.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    especialista_id = db.Column(
+        db.Integer, db.ForeignKey("especialistas.id"), nullable=True,
+    )
+    monto_asignado = db.Column(db.Float, nullable=False, default=0)
+    comision_total = db.Column(db.Float, nullable=False, default=0)
+    orden = db.Column(db.Integer, nullable=False, default=0)
+
+    cotizacion = db.relationship(
+        "Cotizacion",
+        backref=db.backref("doctores", cascade="all, delete-orphan",
+                           order_by="CotizacionDoctor.orden"),
+    )
+    especialista = db.relationship("Especialista")
+    ingresos = db.relationship(
+        "Ingreso", secondary="cobranza_pago_ingresos", viewonly=True,
+    )
+
+    __table_args__ = (
+        db.Index("ix_cotizacion_doctores_tenant_cot", "tenant_id", "cotizacion_id"),
     )
 
 
@@ -171,6 +217,9 @@ class Pago(db.Model):
     # Clave enviada por el cliente para que un reintento de red no duplique un
     # abono. NULL conserva compatibilidad con pagos creados sin API.
     idempotency_key = db.Column(db.String(64), nullable=True)
+    # DEPRECADA: la fuente de verdad son los `enlaces`. Sólo se escribe (para
+    # poder revertir código/migración) cuando el abono tiene un único ingreso;
+    # nunca se lee.
     ingreso_id = db.Column(
         db.Integer, db.ForeignKey("ingresos.id"), nullable=True, unique=True,
     )
@@ -184,11 +233,22 @@ class Pago(db.Model):
                            order_by="Pago.fecha, Pago.id"),
     )
     metodo_pago = db.relationship("MetodoPago")
-    # backref en Ingreso: permite preguntarle a un ingreso si viene de un plan
-    # sin tocar la tabla `ingresos`.
-    ingreso = db.relationship(
-        "Ingreso", backref=db.backref("cobranza_pago", uselist=False),
+    # Toda escritura va por `enlaces`; `ingresos` es sólo de lectura.
+    enlaces = db.relationship(
+        "CobranzaPagoIngreso", back_populates="pago",
+        cascade="all, delete-orphan",
     )
+    ingresos = db.relationship(
+        "Ingreso", secondary="cobranza_pago_ingresos", viewonly=True,
+    )
+
+    @property
+    def ingreso(self):
+        """Compatibilidad: el único ingreso del abono (None si no hay)."""
+        ingresos = [e.ingreso for e in self.enlaces if e.ingreso is not None]
+        if len(ingresos) > 1:
+            raise ValueError("Abono con varios ingresos")
+        return ingresos[0] if ingresos else None
 
     __table_args__ = (
         db.Index("ix_cobranza_pagos_tenant_cot_fecha", "tenant_id", "cotizacion_id", "fecha"),
@@ -197,6 +257,28 @@ class Pago(db.Model):
             name="uq_cobranza_pago_idempotency",
         ),
     )
+
+
+class CobranzaPagoIngreso(db.Model):
+    """Tabla puente: un abono genera un Ingreso por cada bolsa de doctor."""
+    __tablename__ = "cobranza_pago_ingresos"
+
+    id = db.Column(db.Integer, primary_key=True)
+    tenant_id = db.Column(db.Integer, db.ForeignKey("tenants.id"), nullable=False, index=True)
+    pago_id = db.Column(
+        db.Integer, db.ForeignKey("cobranza_pagos.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    ingreso_id = db.Column(
+        db.Integer, db.ForeignKey("ingresos.id"), nullable=False, unique=True,
+    )
+    cotizacion_doctor_id = db.Column(
+        db.Integer, db.ForeignKey("cotizacion_doctores.id"), nullable=True,
+    )
+
+    pago = db.relationship("Pago", back_populates="enlaces")
+    ingreso = db.relationship("Ingreso")
+    bolsa = db.relationship("CotizacionDoctor")
 
 
 class Devolucion(db.Model):

@@ -1,3 +1,4 @@
+{% include "crm/_arcadas_estilos.html" %}
 <div id="modal-cotizacion-form" class="hidden fixed inset-0 z-[60] overflow-y-auto">
   <div class="flex min-h-full items-end lg:items-center justify-center p-4">
     <div class="fixed inset-0 bg-black/40" data-close-modal="modal-cotizacion-form"></div>
@@ -22,7 +23,7 @@
               </button>
             </div>
           </label>
-          <label class="text-sm">Doctor
+          <label class="text-sm">Doctor principal *
             <div class="relative mt-1">
               <input id="cot-especialista-search" type="text" autocomplete="off" placeholder="Buscar doctor…"
                      class="w-full rounded-lg border border-border px-3 py-2" />
@@ -150,5 +151,41 @@
       <label class="block text-sm">Correo<input id="paciente-email" type="email" class="mt-1 w-full rounded-lg border border-border px-3 py-2" /></label>
       <button type="submit" class="w-full rounded-lg bg-primary-500 text-white px-4 py-2.5 font-semibold cursor-pointer">Crear y seleccionar</button>
     </form>
+  </div>
+</div>
+
+<div id="modal-piezas" class="hidden fixed inset-0 z-[70] overflow-y-auto">
+  <div class="flex min-h-full items-end lg:items-center justify-center p-4">
+    <div class="fixed inset-0 bg-black/40" data-piezas-cancelar></div>
+    <div class="relative bg-surface rounded-2xl shadow-xl w-full max-w-3xl max-h-[94vh] overflow-y-auto">
+      <div class="sticky top-0 z-10 bg-surface flex items-center justify-between px-6 py-4 border-b border-border">
+        <div>
+          <h2 class="text-lg font-bold">Elegir piezas</h2>
+          <p id="piezas-concepto" class="text-sm text-text-muted"></p>
+        </div>
+        <button type="button" data-piezas-cancelar class="p-2 cursor-pointer" aria-label="Cerrar">
+          <i data-lucide="x" class="h-5 w-5"></i>
+        </button>
+      </div>
+      <div class="p-6 space-y-4">
+        <div class="flex flex-wrap items-center gap-3 text-xs text-text-secondary">
+          <span class="inline-flex items-center gap-1"><span class="odo-leyenda espera"></span>En espera</span>
+          <span class="inline-flex items-center gap-1"><span class="odo-leyenda aprobado"></span>Aprobado</span>
+          <span class="inline-flex items-center gap-1"><span class="odo-leyenda realizado"></span>Realizado</span>
+          <span class="text-text-muted">Haz clic en un diente para elegirlo o quitarlo. Las caras son opcionales.</span>
+        </div>
+        <svg id="piezas-svg" viewBox="0 0 680 340" class="w-full h-auto" role="img"
+             aria-label="Odontograma del paciente"></svg>
+        <div id="piezas-elegidas" class="space-y-2"></div>
+      </div>
+      <div class="sticky bottom-0 bg-surface border-t border-border px-6 py-4 flex justify-end gap-2">
+        <button type="button" data-piezas-cancelar
+                class="rounded-lg border border-border px-4 py-2 text-sm cursor-pointer">Cancelar</button>
+        <button id="btn-piezas-listo" type="button"
+                class="rounded-lg bg-primary-500 hover:bg-primary-600 text-white px-5 py-2 text-sm font-semibold cursor-pointer">
+          Listo
+        </button>
+      </div>
+    </div>
   </div>
 </div>

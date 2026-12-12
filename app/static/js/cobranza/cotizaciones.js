@@ -70,6 +70,12 @@ const Cobranza = (() => {
     return values[status] || [status, 'bg-slate-100 text-slate-700'];
   }
 
+  // "16 · O,D" o "17": pieza y caras de un concepto.
+  function textoPieza(d) {
+    const caras = d.caras || [];
+    return caras.length ? `${d.numero} · ${caras.join(',')}` : String(d.numero);
+  }
+
   function badge(status) {
     const [label, classes] = statusMeta(status);
     return `<span class="inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${classes}">${label}</span>`;
@@ -245,6 +251,18 @@ const Cobranza = (() => {
       }).join('')}</tbody></table></div>`;
   }
 
+  // Origen del abono: un plan de varios doctores genera un ingreso por bolsa,
+  // así que `ingreso_id` (sólo el único) viene null; se lee `ingreso_ids`.
+  function paymentOrigin(payment) {
+    if (payment.historico) return 'Histórico';
+    const ids = (payment.ingreso_ids && payment.ingreso_ids.length)
+      ? payment.ingreso_ids
+      : (payment.ingreso_id != null ? [payment.ingreso_id] : []);
+    if (!ids.length) return 'Sin ingreso';
+    const lista = ids.map(id => '#' + id).join(', ');
+    return (ids.length === 1 ? 'Ingreso ' : 'Ingresos ') + lista;
+  }
+
   function paymentsTable(quote) {
     if (!quote.pagos || !quote.pagos.length) {
       return '<p class="text-sm text-text-muted">Aún no hay abonos registrados.</p>';
@@ -258,7 +276,7 @@ const Cobranza = (() => {
         <td class="py-2">${formatDate(payment.fecha)}</td>
         <td class="py-2">${esc(payment.metodo_pago_nombre || 'Sin método')}</td>
         <td class="py-2 text-right tabular-nums">${fmt(payment.monto)}</td>
-        <td class="py-2 text-center text-xs">${payment.historico ? 'Histórico' : 'Ingreso #' + payment.ingreso_id}</td>
+        <td class="py-2 text-center text-xs">${esc(paymentOrigin(payment))}</td>
       </tr>`).join('')}</tbody></table></div>`;
   }
 
@@ -277,14 +295,21 @@ const Cobranza = (() => {
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section><h3 class="font-semibold mb-2">Conceptos</h3>
           <div class="space-y-2">${(quote.conceptos || []).map(item => `
-            <div class="flex justify-between gap-4 rounded-lg bg-surface-alt px-3 py-2 text-sm">
-              <span>${esc(item.descripcion)} × ${item.cantidad}</span><strong>${fmt(item.importe)}</strong>
+            <div class="rounded-lg bg-surface-alt px-3 py-2 text-sm">
+              <div class="flex justify-between gap-4">
+                <span>${esc(item.descripcion)} × ${item.cantidad}</span><strong>${fmt(item.importe)}</strong>
+              </div>
+              <div class="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-text-muted">
+                <span>${esc(item.especialista_nombre || 'Sin doctor')}</span>
+                ${(item.dientes || []).map(d => `<span class="inline-flex rounded-full bg-primary-50 text-primary-700 border border-primary-200 px-2 py-0.5 font-semibold tabular-nums">${esc(textoPieza(d))}</span>`).join('')}
+              </div>
             </div>`).join('')}</div>
           ${quote.descuento_tipo ? `<p class="text-xs text-text-muted mt-2">Descuento: ${esc(quote.descuento_tipo)} ${quote.descuento_valor}</p>` : ''}
         </section>
         <section><h3 class="font-semibold mb-2">Datos del plan</h3>
           <dl class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-            <dt class="text-text-muted">Doctor</dt><dd>${esc(quote.especialista_nombre || 'Sin asignar')}</dd>
+            <dt class="text-text-muted">Doctor principal</dt><dd>${esc(quote.especialista_nombre || 'Sin asignar')}</dd>
+            ${(quote.doctores || []).length > 1 ? `<dt class="text-text-muted">Doctores</dt><dd>${(quote.doctores || []).map(b => esc(b.especialista_nombre || 'Sin doctor')).join(', ')}</dd>` : ''}
             <dt class="text-text-muted">Frecuencia</dt><dd>${esc(quote.frecuencia)}</dd>
             <dt class="text-text-muted">Anticipo</dt><dd>${fmt(quote.anticipo)}</dd>
             <dt class="text-text-muted">Vigencia</dt><dd>${formatDate(quote.valida_hasta)}</dd>
@@ -348,6 +373,7 @@ const Cobranza = (() => {
   function renderActions(quote, baseStatus, invoiceError) {
     $('detalle-acciones').replaceChildren();
     action('Cotización PDF', 'border border-border hover:bg-surface-hover', () => download('pdf'), 'file-down');
+    action('Imprimir', 'border border-border hover:bg-surface-hover', printQuote, 'printer');
     if (['aprobada', 'liquidada', 'cancelada'].includes(baseStatus)) {
       action('Copiar estado', 'border border-border hover:bg-surface-hover', copyStatement, 'copy');
       action('Estado de cuenta PDF', 'border border-border hover:bg-surface-hover', () => download('estado-cuenta.pdf'), 'file-text');
@@ -499,23 +525,52 @@ const Cobranza = (() => {
     const password = await AdminGate.ask('Asignar el médico del plan. Confirma con tu contraseña.');
     if (password === null) return;
 
-    const actual = state.current.especialista_id || null;
+    // Con varios doctores en el plan se reasigna una bolsa a la vez: el
+    // servidor exige `cotizacion_doctor_id` y responde "Elige qué doctor del
+    // plan quieres cambiar" si falta.
+    const bolsas = state.current.doctores || [];
+    const varias = bolsas.length > 1;
     const activos = (CobranzaForm.specialists() || []).filter(s => s.is_active !== false);
-    $('especialista-select').innerHTML =
-      '<option value="">Selecciona…</option>' +
-      activos.map(s =>
-        `<option value="${s.id}" ${s.id === actual ? 'selected' : ''}>${esc(s.nombre)}</option>`
-      ).join('');
+    const selectDoctor = $('especialista-select');
+    const selectBolsa = $('especialista-bolsa');
+    const elegirDoctor = (actual) => {
+      selectDoctor.replaceChildren(new Option('Selecciona…', ''));
+      activos.forEach(s => {
+        const option = new Option(s.nombre, String(s.id));
+        option.selected = s.id === actual;
+        selectDoctor.appendChild(option);
+      });
+    };
+    $('especialista-titulo').textContent = varias ? 'Cambiar doctor del plan'
+      : (state.current.especialista_nombre ? 'Cambiar médico' : 'Asignar médico');
+    $('especialista-bolsa-wrap').classList.toggle('hidden', !varias);
+    selectBolsa.required = varias;
+    selectBolsa.replaceChildren(new Option('Elige qué doctor del plan quieres cambiar', ''));
+    bolsas.forEach(b => {
+      selectBolsa.appendChild(new Option(
+        `${b.especialista_nombre || 'Sin doctor'} · ${fmt(b.monto_asignado)}`, String(b.id),
+      ));
+    });
+    selectBolsa.onchange = () => {
+      const bolsa = bolsas.find(b => String(b.id) === selectBolsa.value);
+      elegirDoctor(bolsa ? bolsa.especialista_id : null);
+    };
+    elegirDoctor(varias ? null
+      : (bolsas.length ? bolsas[0].especialista_id : state.current.especialista_id || null));
 
     $('form-especialista').onsubmit = async (event) => {
       event.preventDefault();
-      const especialistaId = Number($('especialista-select').value) || null;
+      const especialistaId = Number(selectDoctor.value) || null;
+      const bolsaId = varias ? Number(selectBolsa.value) || null
+        : (bolsas.length ? bolsas[0].id : null);
+      if (varias && !bolsaId) { Toast.error('Elige qué doctor del plan quieres cambiar'); return; }
       if (!especialistaId) { Toast.error('Selecciona un especialista'); return; }
       const button = $('btn-guardar-especialista');
       button.disabled = true;
       try {
         await API.post(`/cobranza/cotizaciones/${state.current.id}/especialista`, {
           especialista_id: especialistaId,
+          cotizacion_doctor_id: bolsaId,
           admin_password: password,
         });
         Modal.close('modal-especialista');
@@ -643,6 +698,16 @@ const Cobranza = (() => {
     if (password === null) return;
 
     $('form-agregar-concepto').reset();
+    const principal = state.current.especialista_id || null;
+    const doctores = (CobranzaForm.specialists() || [])
+      .filter(s => s.is_active !== false || s.id === principal);
+    const selectDoctor = $('concepto-doctor');
+    selectDoctor.replaceChildren(new Option('Elige doctor…', ''));
+    doctores.forEach(s => {
+      const option = new Option(s.nombre, String(s.id));
+      option.selected = s.id === principal;
+      selectDoctor.appendChild(option);
+    });
     $('concepto-cantidad').value = '1';
     $('concepto-precio').value = '';
     updateConceptPreview();
@@ -651,10 +716,13 @@ const Cobranza = (() => {
 
     $('form-agregar-concepto').onsubmit = async (event) => {
       event.preventDefault();
+      const especialistaId = Number($('concepto-doctor').value) || null;
+      if (!especialistaId) { Toast.warning('Elige el doctor del concepto'); return; }
       const button = $('btn-guardar-concepto');
       button.disabled = true;
       try {
         await API.post(`/cobranza/cotizaciones/${state.current.id}/conceptos`, {
+          especialista_id: especialistaId,
           descripcion: $('concepto-descripcion').value.trim(),
           cantidad: Number($('concepto-cantidad').value) || 1,
           precio_unitario: Number($('concepto-precio').value) || 0,
@@ -701,15 +769,43 @@ const Cobranza = (() => {
     } catch (error) { Toast.error(error.message || 'No se pudo copiar'); }
   }
 
+  // El PDF pide el JWT en la cabecera, así que no basta un <a href>: se
+  // descarga con fetch y se sirve como blob.
+  async function fetchPdf(suffix) {
+    const url = `/api/v1/cobranza/cotizaciones/${state.current.id}/${suffix}`;
+    let response = await fetch(url, { headers: { Authorization: `Bearer ${Auth.getToken()}` } });
+    if (response.status === 401 && await Auth.refreshAccessToken()) {
+      response = await fetch(url, { headers: { Authorization: `Bearer ${Auth.getToken()}` } });
+    }
+    if (!response.ok) throw new Error('No se pudo generar el PDF');
+    const blob = await response.blob();
+    return new Blob([blob], { type: 'application/pdf' });
+  }
+
+  // Abre el PDF de la cotización en una pestaña nueva para imprimirlo desde
+  // el visor del navegador. La pestaña se abre ANTES del fetch (dentro del
+  // clic) para que el bloqueador de ventanas emergentes no la detenga.
+  async function printQuote() {
+    const tab = window.open('', '_blank');
+    if (!tab) {
+      Toast.warning('El navegador bloqueó la pestaña nueva; permite ventanas emergentes para imprimir');
+      return;
+    }
+    try {
+      tab.document.title = 'Generando PDF…';
+      const blob = await fetchPdf('pdf');
+      const url = URL.createObjectURL(blob);
+      tab.location.href = url;
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (error) {
+      tab.close();
+      Toast.error(error.message);
+    }
+  }
+
   async function download(suffix) {
     try {
-      const url = `/api/v1/cobranza/cotizaciones/${state.current.id}/${suffix}`;
-      let response = await fetch(url, { headers: { Authorization: `Bearer ${Auth.getToken()}` } });
-      if (response.status === 401 && await Auth.refreshAccessToken()) {
-        response = await fetch(url, { headers: { Authorization: `Bearer ${Auth.getToken()}` } });
-      }
-      if (!response.ok) throw new Error('No se pudo generar el PDF');
-      const blob = await response.blob();
+      const blob = await fetchPdf(suffix);
       const anchor = document.createElement('a');
       anchor.href = URL.createObjectURL(blob);
       anchor.download = `${state.current.folio}-${suffix.replace('.pdf', '')}.pdf`;

@@ -16,12 +16,34 @@ from app.cobranza.models import (
 )
 
 
+class DienteConceptoSchema(Schema):
+    class Meta:
+        unknown = EXCLUDE
+
+    numero = fields.Int(required=True)
+    caras = fields.List(fields.Str(), load_default=list)
+
+
 class ConceptoSchema(Schema):
     class Meta:
         unknown = EXCLUDE
 
     id = fields.Int(dump_only=True)
     tratamiento_id = fields.Int(allow_none=True)
+    # Doctor del concepto: obligatorio en conceptos nuevos o editados. En BD
+    # es nullable solo por los conceptos históricos.
+    especialista_id = fields.Int(required=True)
+    especialista_nombre = fields.Function(
+        lambda c: c.especialista.nombre if c.especialista else None,
+        dump_only=True,
+    )
+    por_pieza = fields.Bool(dump_only=True)
+    cotizacion_doctor_id = fields.Int(dump_only=True, allow_none=True)
+    # Piezas elegidas. Se guardan como DienteTratamiento, no en el concepto:
+    # en la salida las llena la ruta (`_dump`) con una sola consulta.
+    dientes = fields.List(
+        fields.Nested(DienteConceptoSchema), load_default=list,
+    )
     descripcion = fields.Str(
         allow_none=True, validate=validate.Length(max=300),
     )
@@ -101,9 +123,21 @@ class PagoSchema(Schema):
     notas = fields.Str(
         allow_none=True, validate=validate.Length(max=2000),
     )
-    ingreso_id = fields.Int(dump_only=True)
+    # `ingreso_id`: el único ingreso del abono (None si hay cero o varios);
+    # `ingreso_ids`: todos. La UI actual lee `ingreso_id`.
+    ingreso_ids = fields.Method("get_ingreso_ids", dump_only=True)
+    ingreso_id = fields.Method("get_ingreso_id", dump_only=True)
     metodo_pago_nombre = fields.Str(dump_only=True)
     created_at = fields.DateTime(dump_only=True)
+
+    @staticmethod
+    def get_ingreso_ids(pago):
+        return [e.ingreso_id for e in pago.enlaces if e.ingreso_id]
+
+    @classmethod
+    def get_ingreso_id(cls, pago):
+        ids = cls.get_ingreso_ids(pago)
+        return ids[0] if len(ids) == 1 else None
 
 
 class CotizacionSchema(Schema):
@@ -113,7 +147,8 @@ class CotizacionSchema(Schema):
     id = fields.Int(dump_only=True)
     folio = fields.Str(dump_only=True)
     paciente_id = fields.Int(required=True)
-    especialista_id = fields.Int(allow_none=True)
+    # Doctor principal: obligatorio y valor por defecto de cada concepto.
+    especialista_id = fields.Int(required=True, allow_none=False)
     sucursal_id = fields.Int(allow_none=True)
     fecha = fields.Date(dump_only=True)
     valida_hasta = fields.Date(allow_none=True)
@@ -200,6 +235,10 @@ class ConceptoExtraSchema(Schema):
         unknown = EXCLUDE
 
     tratamiento_id = fields.Int(allow_none=True)
+    especialista_id = fields.Int(required=True)
+    dientes = fields.List(
+        fields.Nested(DienteConceptoSchema), load_default=list,
+    )
     descripcion = fields.Str(allow_none=True, validate=validate.Length(max=300))
     cantidad = fields.Float(load_default=1, validate=validate.Range(min=0.01))
     precio_unitario = fields.Float(load_default=0, validate=validate.Range(min=0))
@@ -248,3 +287,4 @@ class ReasignarEspecialistaSchema(Schema):
         unknown = EXCLUDE
 
     especialista_id = fields.Int(required=True)
+    cotizacion_doctor_id = fields.Int(allow_none=True, load_default=None)

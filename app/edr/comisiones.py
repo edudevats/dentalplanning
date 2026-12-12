@@ -180,7 +180,7 @@ def pendientes(tenant_id, *, especialista_id=None, origen="todos"):
                     if cotizacion.paciente else (i.paciente or "Paciente")
                 ),
                 "abonos_totales": sum(
-                    1 for pago in cotizacion.pagos if pago.ingreso_id
+                    1 for pago in cotizacion.pagos if pago.enlaces
                 ),
                 "abonos_pendientes_comision": 0,
                 "total_pendiente": 0.0,

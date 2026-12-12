@@ -52,6 +52,11 @@ class Ingreso(db.Model):
     metodo_pago = db.relationship("MetodoPago", backref="ingresos")
     estrategia = db.relationship("EstrategiaMarketing", backref="ingresos")
     cupon = db.relationship("Cupon")
+    # Abono del plan de pagos que originó este ingreso (vía tabla puente).
+    cobranza_pago = db.relationship(
+        "Pago", secondary="cobranza_pago_ingresos", viewonly=True,
+        uselist=False,
+    )
 
     # Toda consulta del dashboard/EDR filtra por (tenant_id, fecha-en-un-mes).
     __table_args__ = (
