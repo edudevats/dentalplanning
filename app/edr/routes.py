@@ -714,8 +714,17 @@ def eliminar_pago(pago_id):
     pago = PagoDoctor.query.filter_by(
         id=pago_id, tenant_id=g.tenant_id
     ).first_or_404()
-    # Si el pago liquidó comisiones, soltar las ligas: esos ingresos vuelven a
-    # quedar pendientes.
+    liberadas = _borrar_pago(pago)
+    db.session.commit()
+    return jsonify({
+        "message": "Pago eliminado",
+        "comisiones_liberadas": liberadas,
+    })
+
+
+def _borrar_pago(pago):
+    """Borra un pago (sin commit). Si liquidó comisiones, suelta las ligas:
+    esos ingresos vuelven a quedar pendientes. Devuelve cuántas soltó."""
     ligas = PagoComisionIngreso.query.filter_by(
         pago_id=pago.id, tenant_id=g.tenant_id
     ).all()
@@ -723,10 +732,109 @@ def eliminar_pago(pago_id):
         comisiones.despagar_reversiones(g.tenant_id, liq.ingreso_id)
         db.session.delete(liq)
     db.session.delete(pago)
+    return len(ligas)
+
+
+# ── Acciones en lote (historial con cientos de pagos al mes) ──
+# Todo o nada: si un id no existe o es de otro tenant, no se toca ningún pago.
+
+MAX_PAGOS_LOTE = 500
+CAMPOS_EDITABLES_LOTE = ("fecha", "especialista_id", "tipo", "concepto")
+
+
+def _ids_lote(body, clave, que):
+    """Lee la lista de ids `clave` del body: (ids, None) o (None, error)."""
+    ids = body.get(clave)
+    if (not isinstance(ids, list) or not ids
+            or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids)):
+        return None, (jsonify({"error": f"Selecciona al menos {que}"}), 400)
+    ids = list(dict.fromkeys(ids))
+    if len(ids) > MAX_PAGOS_LOTE:
+        return None, (jsonify({
+            "error": f"Máximo {MAX_PAGOS_LOTE} por operación",
+        }), 400)
+    return ids, None
+
+
+def _pagos_del_lote(body):
+    """Valida `ids` y devuelve (pagos, None) o (None, respuesta_de_error)."""
+    ids, error = _ids_lote(body, "ids", "un pago")
+    if error:
+        return None, error
+    pagos = PagoDoctor.query.filter(
+        PagoDoctor.tenant_id == g.tenant_id, PagoDoctor.id.in_(ids),
+    ).all()
+    if len(pagos) != len(ids):
+        return None, (jsonify({
+            "error": "Algunos pagos ya no existen; recarga la página",
+        }), 404)
+    return pagos, None
+
+
+@edr_bp.route("/pagos-doctores/lote", methods=["PUT"])
+@require_auth
+@require_role("admin")
+def actualizar_pagos_lote():
+    body = request.get_json(silent=True) or {}
+    pagos, error = _pagos_del_lote(body)
+    if error:
+        return error
+    cambios_raw = body.get("cambios")
+    if not isinstance(cambios_raw, dict):
+        cambios_raw = {}
+    cambios_raw = {k: v for k, v in cambios_raw.items()
+                   if k in CAMPOS_EDITABLES_LOTE}
+    if not cambios_raw:
+        return jsonify({"error": "Elige al menos un campo a cambiar"}), 400
+    cambios = PagoDoctorSchema(partial=True).load(cambios_raw)
+
+    if "especialista_id" in cambios:
+        esp_id = cambios["especialista_id"]
+        if esp_id is not None and not Especialista.query.filter_by(
+                id=esp_id, tenant_id=g.tenant_id).first():
+            return jsonify({"error": "Especialista no encontrado"}), 404
+        # Un pago que liquidó comisiones es de los tratamientos de SU doctor:
+        # cambiarle el doctor dejaría esas comisiones pagadas al doctor
+        # equivocado (resumen, saldo negativo y gastos por doctor).
+        ligados = {pid for (pid,) in db.session.query(
+            PagoComisionIngreso.pago_id
+        ).filter(
+            PagoComisionIngreso.tenant_id == g.tenant_id,
+            PagoComisionIngreso.pago_id.in_([p.id for p in pagos]),
+        ).distinct()}
+        bloqueados = [p for p in pagos
+                      if p.id in ligados and p.especialista_id != esp_id]
+        if bloqueados:
+            return jsonify({
+                "error": f"{len(bloqueados)} de los pagos seleccionados liquidaron "
+                         "comisiones de tratamientos; no se les puede cambiar el "
+                         "doctor. Quítalos de la selección.",
+            }), 400
+
+    for pago in pagos:
+        for key, value in cambios.items():
+            setattr(pago, key, value)
     db.session.commit()
     return jsonify({
-        "message": "Pago eliminado",
-        "comisiones_liberadas": len(ligas),
+        "message": f"{len(pagos)} pago(s) actualizado(s)",
+        "actualizados": len(pagos),
+    })
+
+
+@edr_bp.route("/pagos-doctores/lote", methods=["DELETE"])
+@require_auth
+@require_role("admin")
+@require_admin_password
+def eliminar_pagos_lote():
+    pagos, error = _pagos_del_lote(request.get_json(silent=True) or {})
+    if error:
+        return error
+    liberadas = sum(_borrar_pago(p) for p in pagos)
+    db.session.commit()
+    return jsonify({
+        "message": f"{len(pagos)} pago(s) eliminado(s)",
+        "eliminados": len(pagos),
+        "comisiones_liberadas": liberadas,
     })
 
 
@@ -860,6 +968,137 @@ def saldar_comision(ingreso_id):
     ))
     db.session.commit()
     return jsonify({"message": "Comisión marcada como saldada"})
+
+
+# ── Comisiones pendientes en lote ──
+# Mismas reglas que las rutas de una sola comisión, y todo o nada: si una no
+# se puede tocar, no se toca ninguna y el error dice cuál.
+
+def _comisiones_pendientes_lote(body):
+    """(ingresos, {ingreso_id: pendiente_neto}, None) o (None, None, error)."""
+    ids, error = _ids_lote(body, "ingreso_ids", "una comisión")
+    if error:
+        return None, None, error
+    ingresos = Ingreso.query.filter(
+        Ingreso.tenant_id == g.tenant_id, Ingreso.id.in_(ids),
+    ).all()
+    if len(ingresos) != len(ids):
+        return None, None, (jsonify({
+            "error": "Algunas comisiones ya no existen; recarga la página",
+        }), 404)
+
+    liquidados = _ingresos_liquidados_ids(g.tenant_id)
+    reversiones = _reversiones_no_pagadas_por_ingreso(g.tenant_id)
+    pendientes = {}
+    for ing in ingresos:
+        quien = ing.paciente or "un paciente"
+        if not (ing.comision_doctor and ing.comision_doctor > 0):
+            motivo = "no tiene comisión"
+        elif ing.id in liquidados:
+            motivo = "ya fue pagada"
+        else:
+            neto = round(ing.comision_doctor - reversiones.get(ing.id, 0), 2)
+            if neto > 0:
+                pendientes[ing.id] = neto
+                continue
+            motivo = "fue revertida por una devolución"
+        return None, None, (jsonify({
+            "error": f"La comisión de {quien} {motivo}. Recarga la página.",
+        }), 400)
+    return ingresos, pendientes, None
+
+
+@edr_bp.route("/comisiones/lote", methods=["PUT"])
+@require_auth
+@require_role("admin")
+def editar_comisiones_lote():
+    """Pone la misma comisión acordada a varias comisiones pendientes."""
+    body = request.get_json(silent=True) or {}
+    ingresos, _, error = _comisiones_pendientes_lote(body)
+    if error:
+        return error
+    try:
+        monto = round(float(body.get("comision_doctor")), 2)
+    except (TypeError, ValueError):
+        return jsonify({"error": "comision_doctor debe ser un número"}), 400
+    if monto <= 0:
+        return jsonify({
+            "error": "La comisión debe ser mayor a cero. "
+                     "Si no aplica, elimínalas del recuadro."
+        }), 400
+
+    from app.cobranza.services import absorber_ajuste_de_comision
+    for ing in ingresos:
+        delta = round(monto - (ing.comision_doctor or 0), 2)
+        ing.comision_doctor = monto
+        absorber_ajuste_de_comision(ing, delta)
+    db.session.commit()
+    return jsonify({
+        "message": f"{len(ingresos)} comisión(es) actualizada(s)",
+        "actualizadas": len(ingresos),
+    })
+
+
+@edr_bp.route("/comisiones/lote", methods=["DELETE"])
+@require_auth
+@require_role("admin")
+def saldar_comisiones_lote():
+    """Saca varias comisiones de pendientes sin generar gasto."""
+    body = request.get_json(silent=True) or {}
+    ingresos, pendientes, error = _comisiones_pendientes_lote(body)
+    if error:
+        return error
+    nota = (body.get("nota") or "").strip()[:200] or None
+    for ing in ingresos:
+        db.session.add(PagoComisionIngreso(
+            tenant_id=g.tenant_id, pago_id=None, ingreso_id=ing.id,
+            monto=pendientes[ing.id], nota=nota,
+        ))
+    db.session.commit()
+    return jsonify({
+        "message": f"{len(ingresos)} comisión(es) marcada(s) como saldada(s)",
+        "saldadas": len(ingresos),
+    })
+
+
+@edr_bp.route("/comisiones/pagar-lote", methods=["POST"])
+@require_auth
+@require_role("admin")
+def pagar_comisiones_lote():
+    """Paga comisiones de varios doctores en una fecha: un PagoDoctor por
+    doctor, con las mismas reglas de `comisiones.liquidar`."""
+    body = request.get_json(silent=True) or {}
+    ids, error = _ids_lote(body, "ingreso_ids", "una comisión")
+    if error:
+        return error
+    fecha = PagoDoctorSchema(only=("fecha",)).load({"fecha": body.get("fecha")})["fecha"]
+
+    por_doctor = {}
+    for ing_id, esp_id in db.session.query(Ingreso.id, Ingreso.especialista_id).filter(
+            Ingreso.tenant_id == g.tenant_id, Ingreso.id.in_(ids)):
+        por_doctor.setdefault(esp_id, []).append(ing_id)
+    if sum(len(v) for v in por_doctor.values()) != len(ids):
+        return jsonify({
+            "error": "Algunas comisiones ya no existen; recarga la página",
+        }), 404
+    if None in por_doctor:
+        return jsonify({"error": "Alguna comisión no tiene doctor asignado"}), 400
+
+    pagos = []
+    try:
+        for esp_id, ing_ids in por_doctor.items():
+            pagos.append(comisiones.liquidar(
+                g.tenant_id, especialista_id=esp_id, fecha=fecha,
+                ingreso_ids=ing_ids,
+            ))
+    except comisiones.ComisionError as exc:
+        db.session.rollback()
+        return jsonify({"error": exc.mensaje}), 400
+    db.session.commit()
+    return jsonify({
+        "message": f"{len(ids)} comisión(es) pagada(s) a {len(pagos)} doctor(es)",
+        "pagos": [PagoDoctorSchema().dump(p) for p in pagos],
+    }), 201
 
 
 # ── COMISIONES YA PAGADAS ──
@@ -1006,6 +1245,57 @@ def borrar_comision_pagada(liquidacion_id):
         ),
         "pago_eliminado": eliminado,
         "pago_id": None if eliminado else pago_id,
+    })
+
+
+@edr_bp.route("/comisiones/pagadas/lote", methods=["DELETE"])
+@require_auth
+@require_role("admin")
+def borrar_comisiones_pagadas_lote():
+    """`borrar_comision_pagada` para varias comisiones, todo o nada. Cada
+    PagoDoctor afectado se reajusta una sola vez, al final."""
+    modo = (request.args.get("modo") or "").strip().lower()
+    if modo not in ("pendiente", "permanente"):
+        return jsonify({"error": "modo debe ser pendiente o permanente"}), 400
+    body = request.get_json(silent=True) or {}
+    ids, error = _ids_lote(body, "ids", "una comisión")
+    if error:
+        return error
+
+    ligas = PagoComisionIngreso.query.filter(
+        PagoComisionIngreso.tenant_id == g.tenant_id,
+        PagoComisionIngreso.id.in_(ids),
+    ).all()
+    if len(ligas) != len(ids):
+        return jsonify({
+            "error": "Algunas comisiones ya no existen; recarga la página",
+        }), 404
+    if any(liq.pago_id is None for liq in ligas):
+        return jsonify({
+            "error": "Alguna comisión se saldó a mano, sin pago: no hay nada "
+                     "que deshacer. Quítala de la selección."
+        }), 400
+
+    nota = (body.get("nota") or "").strip()
+    pagos = {liq.pago.id: liq.pago for liq in ligas}
+    for liq in ligas:
+        comisiones.despagar_reversiones(g.tenant_id, liq.ingreso_id)
+        if modo == "pendiente":
+            db.session.delete(liq)
+        else:
+            liq.pago_id = None
+            liq.nota = (nota or "Pago borrado desde comisiones pagadas")[:200]
+    db.session.flush()
+
+    eliminados = sum(1 for p in pagos.values() if _reajustar_pago(p))
+    db.session.commit()
+    return jsonify({
+        "message": (
+            f"{len(ligas)} comisión(es) regresaron a pendientes"
+            if modo == "pendiente" else f"{len(ligas)} comisión(es) borrada(s)"
+        ),
+        "procesadas": len(ligas),
+        "pagos_eliminados": eliminados,
     })
 
 

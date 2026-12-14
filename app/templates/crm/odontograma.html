@@ -2,19 +2,36 @@
 {% block title %}Odontograma — CRM de Pacientes{% endblock %}
 {% block cs_content %}
 {% include "crm/_arcadas_estilos.html" %}
+<style>
+  .odo-filtro { display: inline-flex; align-items: center; gap: .4rem; padding: .3rem .6rem;
+                border-radius: 9999px; border: 1px solid transparent; cursor: pointer;
+                transition: background-color .15s ease, border-color .15s ease; }
+  .odo-filtro:hover { background: var(--color-surface-hover); }
+  .odo-filtro[aria-pressed="true"] { background: var(--color-surface-hover); border-color: var(--color-border-strong); }
+  .odo-filtro:disabled { cursor: default; opacity: .5; }
+  .odo-filtro:focus-visible, .odo-btn:focus-visible { outline: 2px solid var(--odo-sel); outline-offset: 2px; }
+  #odo-tip { position: fixed; z-index: 60; pointer-events: none; max-width: 16rem;
+             transform: translate(-50%, -100%); opacity: 0; transition: opacity .12s ease; }
+  #odo-tip.visible { opacity: 1; }
+  /* En celular la ficha del diente es una hoja inferior que sube al tocar un diente. */
+  @media (max-width: 1023px) {
+    #odo-hoja { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; max-height: 60vh;
+                overflow-y: auto; border-radius: 1rem 1rem 0 0; transform: translateY(105%);
+                box-shadow: 0 -12px 32px rgba(15,23,42,.22); transition: transform .25s ease; }
+    #odo-hoja.abierta { transform: none; }
+    #odo-root.con-hoja { padding-bottom: 45vh; }
+  }
+  @media (min-width: 1024px) { #odo-hoja-cerrar { display: none; } }
+  @media (prefers-reduced-motion: reduce) { #odo-hoja, #odo-tip { transition: none; } }
+</style>
 
 <div id="odo-root" data-paciente-id="{{ paciente_id }}" class="space-y-4">
-  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-    <div>
-      <a href="/crm" class="text-xs text-text-muted hover:underline">← Tablero</a>
+  <div>
+    <a href="/crm" class="inline-flex items-center gap-1 text-xs text-text-muted hover:text-text-secondary hover:underline">
+      <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i>Tablero</a>
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
       <h1 id="odo-nombre" class="text-2xl font-bold font-heading text-text-primary">Odontograma</h1>
-      <p id="odo-sub" class="text-sm text-text-secondary font-body"></p>
-    </div>
-    <div class="flex items-center gap-3 text-xs font-body text-text-secondary">
-      <span class="inline-flex items-center gap-1"><span class="odo-leyenda espera"></span>En espera</span>
-      <span class="inline-flex items-center gap-1"><span class="odo-leyenda aprobado"></span>Aprobado</span>
-      <span class="inline-flex items-center gap-1"><span class="odo-leyenda realizado"></span>Realizado</span>
-      <span class="inline-flex items-center gap-1"><span class="inline-block w-3 h-3 rounded-sm border border-border opacity-40"></span>Ausente</span>
+      <p id="odo-sub" class="flex flex-wrap items-center gap-2 text-xs font-body"></p>
     </div>
   </div>
 
@@ -22,31 +39,46 @@
     Falta la fecha de nacimiento: se muestra dentición de adulto. Captúrala en la <a href="/crm?ficha={{ paciente_id }}" class="underline font-bold">ficha del paciente</a>.
   </div>
 
-  <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-    <div class="lg:col-span-2 bg-surface rounded-xl border border-border shadow-sm p-4">
-      <svg id="odo-svg" viewBox="0 0 680 340" class="w-full h-auto" role="img"
-           aria-label="Odontograma del paciente"></svg>
+  <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+    <div class="lg:col-span-2 bg-surface rounded-xl border border-border shadow-sm overflow-hidden">
+      <div id="odo-leyenda" class="flex flex-wrap items-center gap-1 px-3 py-2 border-b border-border text-xs font-body text-text-secondary"
+           role="group" aria-label="Filtrar dientes por estado"></div>
+
+      <div id="odo-barra-asig" class="hidden px-4 py-3 border-b border-primary-200 bg-primary-50" aria-live="polite"></div>
+
+      <div class="p-3 sm:p-4">
+        <div id="odo-cargando" class="animate-pulse rounded-lg bg-surface-hover" style="aspect-ratio: 720 / 400"></div>
+        <svg id="odo-svg" viewBox="0 0 720 400" class="hidden w-full h-auto select-none" role="group"
+             aria-label="Odontograma del paciente"></svg>
+      </div>
+      <p id="odo-pista" class="px-4 pb-3 -mt-1 text-xs text-text-muted font-body text-center"></p>
     </div>
 
     <div class="space-y-4">
       <div class="bg-surface rounded-xl border border-border shadow-sm">
-        <div class="px-4 py-3 border-b border-border">
+        <div class="px-4 py-3 border-b border-border flex items-center justify-between gap-2">
           <h2 class="text-sm font-semibold font-heading text-text-primary">Por asignar</h2>
+          <span id="odo-pendientes-n" class="hidden min-w-5 text-center rounded-full bg-amber-100 text-amber-800 text-xs font-bold px-1.5 py-0.5"></span>
         </div>
         <div id="odo-pendientes" class="p-3 space-y-2"></div>
         <div id="odo-asignando" class="hidden p-3 border-t border-border space-y-2"></div>
       </div>
 
-      <div class="bg-surface rounded-xl border border-border shadow-sm">
-        <div class="px-4 py-3 border-b border-border">
+      <div id="odo-hoja" class="bg-surface rounded-xl border border-border shadow-sm">
+        <div class="px-4 py-3 border-b border-border flex items-center justify-between gap-2">
           <h2 id="odo-diente-titulo" class="text-sm font-semibold font-heading text-text-primary">Diente</h2>
+          <button type="button" id="odo-hoja-cerrar" aria-label="Cerrar ficha del diente"
+                  class="odo-btn -mr-1 p-1.5 rounded-lg text-text-secondary hover:bg-surface-hover cursor-pointer">
+            <i data-lucide="x" class="w-4 h-4"></i>
+          </button>
         </div>
-        <div id="odo-diente" class="p-3 text-sm font-body text-text-secondary">
-          Haz clic en un diente para ver su historial.
-        </div>
+        <div id="odo-diente" class="p-4 text-sm font-body text-text-secondary"></div>
       </div>
     </div>
   </div>
+
+  <div id="odo-tip" role="tooltip"
+       class="rounded-lg bg-slate-900 text-white text-xs font-body px-3 py-2 shadow-lg"></div>
 </div>
 {% endblock %}
 {% block scripts %}
