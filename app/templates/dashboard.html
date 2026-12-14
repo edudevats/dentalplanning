@@ -76,6 +76,18 @@
     </div>
   </div>
 
+  <!-- Principales gastos -->
+  <div class="bg-surface rounded-xl border border-border shadow-sm">
+    <div class="flex items-center justify-between px-5 pt-5 pb-1">
+      <div>
+        <h3 class="text-sm font-semibold font-heading text-text-primary">Principales Gastos</h3>
+        <p class="text-xs text-text-muted font-body mt-0.5" id="gastos-subtitle">Mes seleccionado</p>
+      </div>
+      <a href="/gastos" class="text-sm font-medium text-primary-600 hover:text-primary-700 transition-colors">Ver gastos</a>
+    </div>
+    <div class="px-4 pb-4" id="gastos-chart-wrap" style="min-height:308px"></div>
+  </div>
+
   <!-- Tratamientos del mes -->
   <div class="bg-surface rounded-xl border border-border shadow-sm">
     <div class="flex items-center justify-between px-5 py-4 border-b border-border">
@@ -230,6 +242,90 @@ function renderPieChart(pieData) {
   });
 }
 
+// ── Dona de principales gastos ──
+// Paleta categórica validada (orden fijo); "Otros" va en gris neutro.
+const GASTO_COLORS = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac'];
+const GASTO_OTROS_COLOR = '#9c9c9c';
+const GASTO_MAX_SLICES = GASTO_COLORS.length;
+
+function agruparGastos(conceptos) {
+  const top = conceptos.slice(0, GASTO_MAX_SLICES).map((c, i) => ({
+    name: c.concepto, value: c.monto, color: GASTO_COLORS[i],
+  }));
+  const resto = conceptos.slice(GASTO_MAX_SLICES);
+  if (resto.length) {
+    top.push({
+      name: 'Otros (' + resto.length + ')',
+      value: resto.reduce((s, c) => s + c.monto, 0),
+      color: GASTO_OTROS_COLOR,
+    });
+  }
+  return top;
+}
+
+let _gastosChart = null;
+function renderGastosChart(conceptos, total) {
+  const datos = agruparGastos((conceptos || []).filter(c => c.monto > 0));
+  if (_gastosChart) { _gastosChart.destroy(); _gastosChart = null; }
+  if (!datos.length || !(total > 0)) {
+    showChartEmpty('gastos-chart-wrap', 'Sin gastos registrados este mes');
+    return;
+  }
+  const wrap = document.getElementById('gastos-chart-wrap');
+  wrap.replaceChildren();
+  const layout = domEl('div', 'grid grid-cols-1 md:grid-cols-2 gap-6 items-center pt-2');
+
+  // Dona con el total al centro
+  const donutBox = domEl('div', 'relative mx-auto w-full');
+  donutBox.style.maxWidth = '288px';
+  donutBox.style.height = '288px';
+  const canvas = document.createElement('canvas');
+  donutBox.appendChild(canvas);
+  const center = domEl('div', 'absolute inset-0 flex flex-col items-center justify-center pointer-events-none');
+  center.appendChild(domEl('span', 'text-xs text-text-muted font-body', 'Total'));
+  center.appendChild(domEl('span', 'text-lg font-bold font-heading tabular-nums text-text-primary', fmt(total)));
+  donutBox.appendChild(center);
+  layout.appendChild(donutBox);
+
+  // Lista: concepto, monto y % (sirve de leyenda y de tabla)
+  const list = domEl('ul', 'divide-y divide-border');
+  datos.forEach(d => {
+    const li = domEl('li', 'flex items-center gap-3 py-2.5');
+    const dot = domEl('span', 'h-2.5 w-2.5 rounded-full shrink-0');
+    dot.style.backgroundColor = d.color;
+    li.appendChild(dot);
+    li.appendChild(domEl('span', 'flex-1 min-w-0 truncate text-sm font-body text-text-primary', d.name));
+    li.appendChild(domEl('span', 'text-sm font-medium tabular-nums text-text-primary', fmt(d.value)));
+    li.appendChild(domEl('span', 'w-14 text-right text-xs tabular-nums text-text-muted font-body',
+      (d.value / total * 100).toFixed(1) + '%'));
+    list.appendChild(li);
+  });
+  layout.appendChild(list);
+  wrap.appendChild(layout);
+
+  _gastosChart = new Chart(canvas, {
+    type: 'doughnut',
+    data: {
+      labels: datos.map(d => d.name),
+      datasets: [{
+        data: datos.map(d => d.value),
+        backgroundColor: datos.map(d => d.color),
+        borderWidth: 2, borderColor: '#fff', hoverOffset: 6,
+      }],
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false, cutout: '62%',
+      layout: { padding: 6 },
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: {
+          label: ctx => ctx.label + ': ' + fmt(ctx.raw) + ' (' + (ctx.raw / total * 100).toFixed(1) + '%)',
+        } },
+      },
+    },
+  });
+}
+
 // ── Main load ──
 async function loadDashboard() {
   const mes = selYear + '-' + String(selMonth).padStart(2, '0');
@@ -239,10 +335,13 @@ async function loadDashboard() {
     MONTH_FULL[selMonth] + ' ' + selYear;
   document.getElementById('pie-subtitle').textContent =
     MONTH_FULL[selMonth] + ' ' + selYear;
+  document.getElementById('gastos-subtitle').textContent =
+    'Gastos operativos por concepto · ' + MONTH_FULL[selMonth] + ' ' + selYear;
 
   renderStatSkeletons();
   showChartSkeleton('bar-chart-wrap');
   showChartSkeleton('pie-chart-wrap');
+  showChartSkeleton('gastos-chart-wrap');
 
   // Compute last 6 months relative to selection
   const last6 = [];
@@ -258,9 +357,10 @@ async function loadDashboard() {
     MONTH_LBL[oldest.month] + ' ' + oldest.year +
     ' — ' + MONTH_LBL[newest.month] + ' ' + newest.year;
 
-  const [resumenRes, txRes, ...trimResults] = await Promise.allSettled([
+  const [resumenRes, txRes, gastosRes, ...trimResults] = await Promise.allSettled([
     API.get('/reportes/resumen-mensual?mes=' + mes),
     API.get('/reportes/tratamientos-realizados?mes=' + mes),
+    API.get('/reportes/gastos-por-concepto?mes=' + mes),
     ...yearsNeeded.map(y => API.get('/reportes/trimestral?year=' + y)),
   ]);
 
@@ -301,6 +401,14 @@ async function loadDashboard() {
       .map(t => ({ name: t.tratamiento, value: t.ingreso }));
   }
   renderPieChart(pieData);
+
+  // ── Dona: principales gastos ──
+  if (gastosRes.status === 'fulfilled') {
+    renderGastosChart(gastosRes.value.conceptos, gastosRes.value.total_gastos);
+  } else {
+    if (_gastosChart) { _gastosChart.destroy(); _gastosChart = null; }
+    showChartEmpty('gastos-chart-wrap', 'No se pudieron cargar los gastos');
+  }
 
   // ── Tabla tratamientos ──
   document.getElementById('tbl-title').textContent =

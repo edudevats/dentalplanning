@@ -574,6 +574,54 @@ def tratamientos_realizados():
     })
 
 
+# ── GASTOS POR CONCEPTO (dona "Principales gastos" del dashboard) ──
+
+@dashboard_bp.route("/reportes/gastos-por-concepto", methods=["GET"])
+@require_auth
+def gastos_por_concepto():
+    """Gastos operativos del mes agrupados por concepto, de mayor a menor.
+
+    Suma los mismos registros que la tarjeta "Gastos Operativos" del resumen
+    mensual (impuestos incluidos); los pagos a doctores van aparte.
+    """
+    year, month = _parse_mes(request.args.get("mes"))
+    generar_pendientes_seguro(g.tenant_id)
+
+    gastos = GastoOperativo.query.options(
+        joinedload(GastoOperativo.concepto),
+    ).filter(
+        GastoOperativo.tenant_id == g.tenant_id,
+        *filtro_mes(GastoOperativo.fecha, year, month),
+    ).all()
+
+    por_concepto = {}
+    for gasto in gastos:
+        if gasto.concepto:
+            nombre = gasto.concepto.nombre
+        else:
+            nombre = (gasto.concepto_nombre or "").strip() or "Sin concepto"
+        fila = por_concepto.setdefault(nombre, {"monto": 0.0, "movimientos": 0})
+        fila["monto"] += gasto.monto or 0.0
+        fila["movimientos"] += 1
+
+    total = sum(f["monto"] for f in por_concepto.values())
+    conceptos = [
+        {
+            "concepto": nombre,
+            "monto": round(f["monto"], 2),
+            "pct_del_total": round(f["monto"] / total * 100, 1) if total else 0,
+            "movimientos": f["movimientos"],
+        }
+        for nombre, f in sorted(por_concepto.items(), key=lambda kv: -kv[1]["monto"])
+    ]
+
+    return jsonify({
+        "mes": f"{year}-{month:02d}",
+        "total_gastos": round(total, 2),
+        "conceptos": conceptos,
+    })
+
+
 # Tope del cuerpo del POST del PDF (las gráficas viajan como imágenes base64)
 MAX_BYTES_REPORTE_PDF = 20 * 1024 * 1024
 
