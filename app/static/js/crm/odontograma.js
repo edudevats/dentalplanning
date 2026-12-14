@@ -25,6 +25,7 @@ const Odonto = (() => {
   let modo = null;          // { pendiente, elegidos: Map<numero, Set<cara>> }
   let emerger = null;       // número que debe animarse al aparecer
   let filtro = null;        // 'espera' | 'aprobado' | 'realizado' | 'ausente'
+  let busca = '';           // texto del buscador de pendientes
 
   const $ = (id) => document.getElementById(id);
   const esAdmin = () => ['admin', 'editor'].includes(window.__userRole);
@@ -109,52 +110,81 @@ const Odonto = (() => {
   function pintarPendientes() {
     const cont = $('odo-pendientes');
     const n = $('odo-pendientes-n');
-    n.textContent = data.pendientes.length;
-    n.classList.toggle('hidden', !data.pendientes.length);
-    if (!data.pendientes.length) {
+    const total = data.pendientes.length;
+    n.textContent = total;
+    n.classList.toggle('hidden', !total);
+    // El buscador solo aparece cuando la lista ya no cabe de un vistazo.
+    $('odo-busca-caja').classList.toggle('hidden', total <= 6);
+    if (total <= 6) { busca = ''; $('odo-busca').value = ''; }
+    if (!total) {
       cont.innerHTML = `<div class="flex items-center gap-2 py-2 text-xs text-text-muted font-body">
         <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-500"></i>Todo está asignado a un diente.</div>`;
       return;
     }
-    cont.innerHTML = data.pendientes.map((p, i) => {
-      const activo = modo && modo.pendiente.origen_tipo === p.origen_tipo && modo.pendiente.origen_id === p.origen_id;
+    const esActivo = (p) => modo && modo.pendiente.origen_tipo === p.origen_tipo && modo.pendiente.origen_id === p.origen_id;
+    const q = busca.trim().toLowerCase();
+    const visibles = data.pendientes
+      .map((p, i) => [p, i])
+      .filter(([p]) => !q || esActivo(p) || `${p.descripcion} ${p.origen} ${p.fecha}`.toLowerCase().includes(q));
+    if (!visibles.length) {
+      cont.innerHTML = '<p class="py-2 text-xs text-text-muted font-body">Ningún tratamiento coincide con la búsqueda.</p>';
+      return;
+    }
+    cont.innerHTML = visibles.map(([p, i]) => {
+      const activo = esActivo(p);
       return `<button type="button" data-i="${i}" ${puedeCapturar() ? '' : 'disabled'} aria-pressed="${Boolean(activo)}"
-          class="odo-btn w-full rounded-lg border px-3 py-2.5 text-left font-body cursor-pointer transition-colors duration-150 disabled:cursor-default
+          title="${esc(p.descripcion)}"
+          class="odo-btn w-full rounded-lg border px-3 py-2 text-left font-body cursor-pointer transition-colors duration-150 disabled:cursor-default
                  ${activo ? 'border-primary-500 bg-primary-50 ring-1 ring-primary-500' : 'border-border hover:border-border-strong hover:bg-surface-hover'}">
-          <span class="flex items-start justify-between gap-2">
+          <span class="flex items-center justify-between gap-2">
             <span class="min-w-0">
               <span class="block text-sm font-medium text-text-primary truncate">${esc(p.descripcion)}</span>
-              <span class="block text-xs text-text-muted">${esc(p.origen)} · ${esc(p.fecha)}</span>
+              <span class="block text-xs text-text-muted truncate">${esc(p.origen)} · ${esc(p.fecha)}</span>
             </span>
-            <span class="text-xs font-bold text-text-primary tabular-nums whitespace-nowrap">${p.asignadas}/${p.unidades}</span>
+            <span class="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold tabular-nums ${activo ? 'bg-primary-500 text-white' : 'bg-slate-100 text-text-secondary'}">${p.asignadas}/${p.unidades}</span>
           </span>
-          <span class="block mt-2">${barra(p.asignadas, p.unidades, 'bg-amber-500')}</span>
+          ${p.unidades > 1 ? `<span class="block mt-1.5">${barra(p.asignadas, p.unidades, 'bg-amber-500')}</span>` : ''}
         </button>`;
     }).join('');
     cont.querySelectorAll('button[data-i]').forEach(b =>
       b.addEventListener('click', () => { if (puedeCapturar()) iniciarAsignacion(data.pendientes[Number(b.dataset.i)]); }));
+    const act = cont.querySelector('button[aria-pressed="true"]');
+    // El activo queda a la vista dentro de la lista, sin mover la página.
+    if (act) {
+      const arriba = act.offsetTop - cont.offsetTop;
+      if (arriba < cont.scrollTop) cont.scrollTop = arriba - 8;
+      else if (arriba + act.offsetHeight > cont.scrollTop + cont.clientHeight) {
+        cont.scrollTop = arriba + act.offsetHeight - cont.clientHeight + 8;
+      }
+    }
   }
 
   function chipsCaras(n, activas, accion) {
     return CARAS.map(c => `<button type="button" data-n="${n}" data-cara="${c}" data-accion="${accion}"
         aria-pressed="${activas.has(c)}" aria-label="Cara ${etiquetaCara(n, c)}"
         class="odo-btn w-8 h-8 rounded-lg border text-xs font-bold cursor-pointer transition-colors duration-150
-               ${activas.has(c) ? 'bg-primary-500 border-primary-500 text-white' : 'border-border text-text-secondary hover:bg-surface-hover'}">
+               ${activas.has(c) ? 'bg-primary-500 border-primary-500 text-white' : 'bg-surface border-border text-text-secondary hover:bg-surface-hover'}">
         ${etiquetaCara(n, c)}</button>`).join('');
   }
 
-  // Barra sobre las arcadas: qué se está asignando, cuánto falta y Guardar.
+  // Barra sobre las arcadas: qué se asigna, cuánto falta, las caras de cada
+  // diente elegido y Guardar. Todo junto al dibujo, sin bajar por la lista.
   function pintarBarraAsignacion() {
     const cont = $('odo-barra-asig');
     if (!modo) { cont.classList.add('hidden'); cont.innerHTML = ''; return; }
     const p = modo.pendiente;
     const faltan = p.unidades - p.asignadas;
     const n = modo.elegidos.size;
+    const caras = [...modo.elegidos.entries()].map(([num, set]) => `
+      <div class="flex items-center gap-1.5">
+        <span class="text-sm font-bold text-text-primary tabular-nums">${num}</span>
+        <div class="flex gap-1">${chipsCaras(num, set, 'cara-asignar')}</div>
+      </div>`).join('');
     cont.classList.remove('hidden');
     cont.innerHTML = `
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <div class="flex-1 min-w-[12rem]">
-          <p class="text-xs text-primary-700 font-body">Asignando</p>
+          <p class="text-xs text-primary-700 font-body">Asignando · ${esc(p.origen)} · ${esc(p.fecha)}</p>
           <p class="text-sm font-semibold text-text-primary truncate">${esc(p.descripcion)}</p>
           <div class="flex items-center gap-2 mt-1.5">
             <span class="flex-1">${barra(n, faltan)}</span>
@@ -166,33 +196,22 @@ const Odonto = (() => {
           <button type="button" id="odo-guardar-asig" class="${BTN_PRIMARIO} px-4" ${n ? '' : 'disabled'}>
             <i data-lucide="check" class="w-3.5 h-3.5"></i>Guardar</button>
         </div>
-      </div>`;
+      </div>
+      ${n ? `<div class="mt-2.5 pt-2.5 border-t border-primary-200">
+        <p class="text-xs text-primary-700 font-body mb-1.5">Caras tratadas (opcional). Sin caras se toma el diente completo.</p>
+        <div class="flex flex-wrap gap-x-5 gap-y-2">${caras}</div>
+      </div>` : ''}`;
+    cont.querySelectorAll('button[data-accion="cara-asignar"]').forEach(b => b.addEventListener('click', () => {
+      const set = modo.elegidos.get(Number(b.dataset.n));
+      set.has(b.dataset.cara) ? set.delete(b.dataset.cara) : set.add(b.dataset.cara);
+      pintarBarraAsignacion();
+    }));
     $('odo-guardar-asig').addEventListener('click', (ev) => {
       ev.currentTarget.disabled = true;
       guardarAsignacion();
     });
     $('odo-cancelar-asig').addEventListener('click', () => { modo = null; pintar(); });
     if (window.lucide) lucide.createIcons();
-  }
-
-  // Caras (opcionales) de cada diente elegido, bajo la lista de pendientes.
-  function pintarAsignando() {
-    const cont = $('odo-asignando');
-    if (!modo) { cont.classList.add('hidden'); cont.innerHTML = ''; return; }
-    const filas = [...modo.elegidos.entries()].map(([n, caras]) => `
-      <div class="flex items-center justify-between gap-2">
-        <span class="text-sm font-bold text-text-primary w-8 tabular-nums">${n}</span>
-        <div class="flex gap-1">${chipsCaras(n, caras, 'cara-asignar')}</div>
-      </div>`).join('');
-    cont.classList.remove('hidden');
-    cont.innerHTML = modo.elegidos.size
-      ? `<p class="text-xs font-body text-text-secondary">Caras tratadas (opcional). Sin caras se toma el diente completo.</p>${filas}`
-      : `<p class="text-xs font-body text-text-secondary">Elige los dientes en el odontograma.</p>`;
-    cont.querySelectorAll('button[data-accion="cara-asignar"]').forEach(b => b.addEventListener('click', () => {
-      const set = modo.elegidos.get(Number(b.dataset.n));
-      set.has(b.dataset.cara) ? set.delete(b.dataset.cara) : set.add(b.dataset.cara);
-      pintarAsignando();
-    }));
   }
 
   function tarjetaTratamiento(d, t) {
@@ -237,13 +256,8 @@ const Odonto = (() => {
     const abierta = Boolean(d) && !modo;
     $('odo-hoja').classList.toggle('abierta', abierta);
     root.classList.toggle('con-hoja', abierta);
-    if (!d) {
-      titulo.textContent = 'Diente';
-      cont.innerHTML = `<div class="flex flex-col items-center text-center gap-2 py-6 text-text-muted">
-        <i data-lucide="mouse-pointer-click" class="w-6 h-6"></i>
-        <p class="text-sm">Elige un diente en el odontograma para ver sus tratamientos y su historial.</p></div>`;
-      return;
-    }
+    // Sin diente elegido la ficha no se muestra (la pista está bajo las arcadas).
+    if (!d) { titulo.textContent = 'Diente'; cont.innerHTML = ''; return; }
     titulo.textContent = `Diente ${d.numero}`;
     // Vigentes primero (en el orden del servidor) y el historial al final,
     // atenuado: rechazadas, canceladas y vencidas no se borran de la ficha.
@@ -252,12 +266,12 @@ const Odonto = (() => {
       ...d.tratamientos.filter(t => t.estado === 'historial'),
     ];
     const lista = tratamientos.length
-      ? `<ul class="space-y-2">${tratamientos.map(t => tarjetaTratamiento(d, t)).join('')}</ul>`
+      ? `<ul class="grid gap-2 ${tratamientos.length > 1 ? 'xl:grid-cols-2' : ''}">${tratamientos.map(t => tarjetaTratamiento(d, t)).join('')}</ul>`
       : '<p class="rounded-lg border border-dashed border-border px-3 py-4 text-center text-xs text-text-muted">Este diente no tiene tratamientos.</p>';
 
     const presente = d.estado === 'presente';
     const estadoAdmin = esAdmin() ? `
-      <div class="pt-3 mt-3 border-t border-border">
+      <div class="mt-3">
         <p class="text-xs font-medium text-text-secondary mb-1.5">Estado del diente</p>
         <div class="flex flex-wrap gap-1.5" role="group" aria-label="Estado del diente">
           ${ESTADOS.map(e => `<button type="button" data-estado="${e}" aria-pressed="${e === d.estado}"
@@ -266,15 +280,23 @@ const Odonto = (() => {
       </div>` : '';
 
     cont.innerHTML = `
-      <div class="flex items-center gap-4 mb-3">
-        ${rosetaSVG(d, 104, true)}
-        <div class="min-w-0">
-          <p class="text-3xl font-bold font-heading text-text-primary leading-none tabular-nums">${d.numero}</p>
-          <p class="text-sm text-text-secondary mt-1">${esc(nombreDiente(d.numero))}</p>
-          <span class="inline-flex mt-1.5 text-xs font-medium px-2 py-0.5 rounded-full ${presente ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}">${mayus(estadoTexto(d.estado))}</span>
+      <div class="flex flex-col lg:flex-row gap-4 lg:gap-6">
+        <div class="lg:w-72 shrink-0">
+          <div class="flex items-center gap-4">
+            ${rosetaSVG(d, 96, true)}
+            <div class="min-w-0">
+              <p class="text-3xl font-bold font-heading text-text-primary leading-none tabular-nums">${d.numero}</p>
+              <p class="text-sm text-text-secondary mt-1">${esc(nombreDiente(d.numero))}</p>
+              <span class="inline-flex mt-1.5 text-xs font-medium px-2 py-0.5 rounded-full ${presente ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}">${mayus(estadoTexto(d.estado))}</span>
+            </div>
+          </div>
+          ${estadoAdmin}
         </div>
-      </div>
-      ${lista}${estadoAdmin}`;
+        <div class="flex-1 min-w-0">
+          <p class="text-xs font-medium text-text-secondary mb-1.5">Tratamientos${tratamientos.length ? ` (${tratamientos.length})` : ''}</p>
+          ${lista}
+        </div>
+      </div>`;
 
     cont.querySelectorAll('button[data-accion="realizar"]').forEach(b =>
       b.addEventListener('click', () => { b.disabled = true; accion(() => API.post(`${URL_BASE}/asignaciones/${b.dataset.id}/realizar`, {}), 'Marcado como realizado'); }));
@@ -347,7 +369,6 @@ const Odonto = (() => {
     pintarArcadas();
     pintarPendientes();
     pintarBarraAsignacion();
-    pintarAsignando();
     pintarDiente();
     if (window.lucide) lucide.createIcons();
   }
@@ -376,12 +397,15 @@ const Odonto = (() => {
       else modo.elegidos.set(n, new Set());
       pintarArcadas();
       pintarBarraAsignacion();
-      pintarAsignando();
-      return;
+        return;
     }
     seleccionado = seleccionado === n ? null : n;
     pintarArcadas();
     pintarDiente();
+    // En escritorio la ficha va bajo las arcadas: se acerca lo justo para verla.
+    if (seleccionado != null && window.matchMedia('(min-width: 1024px)').matches) {
+      $('odo-hoja').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
     if (window.lucide) lucide.createIcons();
   }
 
@@ -423,6 +447,10 @@ const Odonto = (() => {
     $('odo-hoja-cerrar').addEventListener('click', () => {
       seleccionado = null;
       if (data) { pintarArcadas(); pintarDiente(); if (window.lucide) lucide.createIcons(); }
+    });
+    $('odo-busca').addEventListener('input', (ev) => {
+      busca = ev.target.value;
+      if (data) { pintarPendientes(); if (window.lucide) lucide.createIcons(); }
     });
     document.addEventListener('keydown', (ev) => {
       if (ev.key !== 'Escape' || !data) return;

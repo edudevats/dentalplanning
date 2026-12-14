@@ -10,10 +10,10 @@ const Ficha = (() => {
   let exp = { cambiando: false, modo: '', letra: '', valor: '' };
 
   const ESTATUS = {
-    prospecto: { texto: 'Prospecto', cls: 'bg-warning-100 text-warning-700' },
-    activo:    { texto: 'Activo',    cls: 'bg-accent-100 text-accent-700' },
-    alta:      { texto: 'Alta',      cls: 'bg-primary-100 text-primary-700' },
-    baja:      { texto: 'Baja',      cls: 'bg-surface-hover text-text-secondary' },
+    prospecto: { texto: 'Prospecto', cls: 'bg-blue-100 text-blue-700' },
+    activo:    { texto: 'Activo',    cls: 'bg-emerald-100 text-emerald-700' },
+    alta:      { texto: 'Alta',      cls: 'bg-yellow-100 text-yellow-800' },
+    baja:      { texto: 'Baja',      cls: 'bg-slate-100 text-slate-600' },
   };
   const TAB_ON = ['border-primary-600', 'text-primary-700', 'font-semibold'];
   const TAB_OFF = ['border-transparent', 'text-text-muted'];

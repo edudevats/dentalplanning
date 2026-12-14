@@ -1,9 +1,9 @@
 /* Tablero Kanban del CRM. Requiere app.js (API, Toast, lucide) y crm_common.js (esc). */
 const Kanban = (() => {
   const COLS = [
-    { estatus: 'prospecto', titulo: 'Prospecto', color: 'bg-amber-500' },
+    { estatus: 'prospecto', titulo: 'Prospecto', color: 'bg-blue-500' },
     { estatus: 'activo',    titulo: 'Activo',    color: 'bg-emerald-500' },
-    { estatus: 'alta',      titulo: 'Alta',      color: 'bg-sky-500' },
+    { estatus: 'alta',      titulo: 'Alta',      color: 'bg-yellow-400' },
     { estatus: 'baja',      titulo: 'Baja',      color: 'bg-slate-400' },
   ];
   let pacientes = [];

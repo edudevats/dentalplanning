@@ -21,7 +21,13 @@
     #odo-hoja.abierta { transform: none; }
     #odo-root.con-hoja { padding-bottom: 45vh; }
   }
-  @media (min-width: 1024px) { #odo-hoja-cerrar { display: none; } }
+  @media (min-width: 1024px) {
+    /* Sin diente elegido la ficha no ocupa lugar; la lista de pendientes se
+       queda fija a la vista y hace scroll por dentro. */
+    #odo-hoja:not(.abierta) { display: none; }
+    #odo-panel-pend { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); }
+  }
+  @media (max-width: 1023px) { #odo-pendientes { max-height: 20rem; } }
   @media (prefers-reduced-motion: reduce) { #odo-hoja, #odo-tip { transition: none; } }
 </style>
 
@@ -40,30 +46,22 @@
   </div>
 
   <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
-    <div class="lg:col-span-2 bg-surface rounded-xl border border-border shadow-sm overflow-hidden">
-      <div id="odo-leyenda" class="flex flex-wrap items-center gap-1 px-3 py-2 border-b border-border text-xs font-body text-text-secondary"
-           role="group" aria-label="Filtrar dientes por estado"></div>
+    <div class="lg:col-span-2 space-y-4 min-w-0">
+      <div class="bg-surface rounded-xl border border-border shadow-sm overflow-hidden">
+        <div id="odo-leyenda" class="flex flex-wrap items-center gap-1 px-3 py-2 border-b border-border text-xs font-body text-text-secondary"
+             role="group" aria-label="Filtrar dientes por estado"></div>
 
-      <div id="odo-barra-asig" class="hidden px-4 py-3 border-b border-primary-200 bg-primary-50" aria-live="polite"></div>
+        <div id="odo-barra-asig" class="hidden px-4 py-3 border-b border-primary-200 bg-primary-50" aria-live="polite"></div>
 
-      <div class="p-3 sm:p-4">
-        <div id="odo-cargando" class="animate-pulse rounded-lg bg-surface-hover" style="aspect-ratio: 720 / 400"></div>
-        <svg id="odo-svg" viewBox="0 0 720 400" class="hidden w-full h-auto select-none" role="group"
-             aria-label="Odontograma del paciente"></svg>
-      </div>
-      <p id="odo-pista" class="px-4 pb-3 -mt-1 text-xs text-text-muted font-body text-center"></p>
-    </div>
-
-    <div class="space-y-4">
-      <div class="bg-surface rounded-xl border border-border shadow-sm">
-        <div class="px-4 py-3 border-b border-border flex items-center justify-between gap-2">
-          <h2 class="text-sm font-semibold font-heading text-text-primary">Por asignar</h2>
-          <span id="odo-pendientes-n" class="hidden min-w-5 text-center rounded-full bg-amber-100 text-amber-800 text-xs font-bold px-1.5 py-0.5"></span>
+        <div class="p-3 sm:p-4">
+          <div id="odo-cargando" class="animate-pulse rounded-lg bg-surface-hover" style="aspect-ratio: 720 / 400"></div>
+          <svg id="odo-svg" viewBox="0 0 720 400" class="hidden w-full h-auto select-none" role="group"
+               aria-label="Odontograma del paciente"></svg>
         </div>
-        <div id="odo-pendientes" class="p-3 space-y-2"></div>
-        <div id="odo-asignando" class="hidden p-3 border-t border-border space-y-2"></div>
+        <p id="odo-pista" class="px-4 pb-3 -mt-1 text-xs text-text-muted font-body text-center"></p>
       </div>
 
+      {# Ficha del diente: bajo las arcadas en escritorio, hoja inferior en celular. #}
       <div id="odo-hoja" class="bg-surface rounded-xl border border-border shadow-sm">
         <div class="px-4 py-3 border-b border-border flex items-center justify-between gap-2">
           <h2 id="odo-diente-titulo" class="text-sm font-semibold font-heading text-text-primary">Diente</h2>
@@ -74,6 +72,23 @@
         </div>
         <div id="odo-diente" class="p-4 text-sm font-body text-text-secondary"></div>
       </div>
+    </div>
+
+    {# Por asignar: siempre a la vista, con su propio scroll cuando son muchos. #}
+    <div id="odo-panel-pend" class="bg-surface rounded-xl border border-border shadow-sm flex flex-col min-h-0">
+      <div class="px-4 py-3 border-b border-border flex items-center justify-between gap-2">
+        <h2 class="text-sm font-semibold font-heading text-text-primary">Por asignar</h2>
+        <span id="odo-pendientes-n" class="hidden min-w-5 text-center rounded-full bg-amber-100 text-amber-800 text-xs font-bold px-1.5 py-0.5"></span>
+      </div>
+      <div id="odo-busca-caja" class="hidden px-3 pt-3">
+        <label class="relative block">
+          <span class="sr-only">Buscar tratamiento por asignar</span>
+          <i data-lucide="search" class="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted"></i>
+          <input id="odo-busca" type="search" placeholder="Buscar tratamiento…" autocomplete="off"
+                 class="w-full rounded-lg border border-border bg-surface pl-8 pr-2 py-1.5 text-xs font-body">
+        </label>
+      </div>
+      <div id="odo-pendientes" class="p-3 space-y-1.5 overflow-y-auto min-h-0"></div>
     </div>
   </div>
 
