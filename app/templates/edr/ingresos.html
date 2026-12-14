@@ -259,8 +259,52 @@
             class="l-quitar p-2.5 rounded-lg text-text-muted hover:bg-surface-hover cursor-pointer">
       <i data-lucide="x" class="h-4 w-4"></i>
     </button>
+    <!-- Dientes trabajados en ESTE tratamiento (odontograma del paciente de la
+         línea). Solo con CRM activo; lo pinta pintarDientesLinea. -->
+    <div class="l-dientes sm:col-span-full flex flex-wrap items-center gap-2 text-xs -mt-1"></div>
   </div>
 </template>
+
+<!-- Selector de dientes trabajados. Va encima del formulario (z-[70]) y se
+     cierra a mano, no con Modal.close: el formulario sigue abierto debajo. -->
+<div id="modal-dientes" class="hidden fixed inset-0 z-[70] overflow-y-auto">
+  <div class="flex min-h-full items-end lg:items-center justify-center p-4">
+    <div class="fixed inset-0 bg-black/40" data-dientes-cancelar></div>
+    <div class="relative bg-surface rounded-2xl shadow-xl w-full max-w-3xl max-h-[94vh] overflow-y-auto">
+      <div class="sticky top-0 z-10 bg-surface flex items-center justify-between px-6 py-4 border-b border-border">
+        <div>
+          <h2 class="text-lg font-bold font-heading">Dientes trabajados</h2>
+          <p id="dientes-subtitulo" class="text-sm text-text-muted"></p>
+        </div>
+        <button type="button" data-dientes-cancelar class="p-2 cursor-pointer" aria-label="Cerrar">
+          <i data-lucide="x" class="h-5 w-5"></i>
+        </button>
+      </div>
+      <div class="p-6 space-y-4">
+        <div class="flex flex-wrap items-center gap-3 text-xs text-text-secondary">
+          <span class="inline-flex items-center gap-1"><span class="odo-leyenda espera"></span>En espera</span>
+          <span class="inline-flex items-center gap-1"><span class="odo-leyenda aprobado"></span>Aprobado</span>
+          <span class="inline-flex items-center gap-1"><span class="odo-leyenda realizado"></span>Realizado</span>
+          <span class="text-text-muted">Haz clic en un diente para elegirlo o quitarlo. Las caras son opcionales.</span>
+        </div>
+        <p id="dientes-aviso-nuevo" class="hidden text-xs rounded-lg bg-primary-50 text-primary-700 px-3 py-2">
+          Paciente nuevo: se muestra la dentición permanente completa. Se registrará en el CRM al guardar.
+        </p>
+        <svg id="dientes-svg" viewBox="0 0 680 340" class="w-full h-auto" role="img"
+             aria-label="Odontograma del paciente"></svg>
+        <div id="dientes-elegidos" class="space-y-2"></div>
+      </div>
+      <div class="sticky bottom-0 bg-surface border-t border-border px-6 py-4 flex justify-end gap-2">
+        <button type="button" data-dientes-cancelar
+                class="rounded-lg border border-border px-4 py-2 text-sm cursor-pointer">Cancelar</button>
+        <button id="btn-dientes-listo" type="button"
+                class="rounded-lg bg-primary-500 hover:bg-primary-600 text-white px-5 py-2 text-sm font-semibold cursor-pointer">
+          Listo
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
 
 <!-- Delete modal -->
 <div id="modal-del" class="hidden fixed inset-0 z-50 overflow-y-auto">
@@ -321,9 +365,11 @@
   </div>
 </div>
 {% include 'partials/modal_inicio_caja.html' %}
+{% include "crm/_arcadas_estilos.html" %}
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', filename='js/crm/arcadas.js') }}"></script>
 <script src="{{ url_for('static', filename='js/caja/corte_ux.js') }}"></script>
 <script src="{{ url_for('static', filename='js/caja/turno.js') }}"></script>
 <script>
@@ -348,6 +394,7 @@ async function initCrmAutocomplete() {
       dl.appendChild(o);
     });
     document.getElementById('f-paciente').addEventListener('input', syncPacienteId);
+    todasLasLineas().forEach(pintarDientesLinea);
   } catch { /* sin CRM la página funciona igual */ }
 }
 
@@ -383,7 +430,206 @@ function syncPacienteLinea(nodo) {
     && normNombre(nombre) !== normNombre(document.getElementById('f-paciente').value)
     && !pacienteCrmPorNombre(nombre);
   caja.classList.toggle('hidden', !esNuevo);
+  revisarDientesLinea(nodo);
 }
+
+// ── Dientes trabajados (odontograma) ──
+// Cada línea guarda en `nodo._dientes` los dientes elegidos ([{numero, caras}])
+// y en `nodo._dientesClave` el paciente para el que se eligieron: si el
+// paciente de la línea cambia, los dientes ya no aplican y se limpian.
+
+// Odontogramas ya pedidos, por paciente_id. Se vacía al abrir el formulario
+// para no elegir sobre un odontograma viejo.
+const odontogramasCache = new Map();
+
+// El paciente de la línea: el suyo si trae un nombre distinto al de arriba,
+// si no el de la visita (misma regla que el backend). {nombre, id, clave} o null.
+function pacienteDeLinea(nodo) {
+  const arriba = document.getElementById('f-paciente').value.trim();
+  const propio = editingId ? '' : nodo.querySelector('.l-paciente').value.trim();
+  const usaPropio = propio && normNombre(propio) !== normNombre(arriba);
+  const nombre = usaPropio ? propio : arriba;
+  if (!nombre) return null;
+  const idArriba = document.getElementById('f-paciente-id').value;
+  const id = (!usaPropio && idArriba)
+    ? Number(idArriba)
+    : (pacienteCrmPorNombre(nombre)?.id || null);
+  return { nombre, id, clave: normNombre(nombre) };
+}
+
+function textoDiente(d) {
+  return d.caras.length ? `${d.numero} · ${d.caras.join(',')}` : String(d.numero);
+}
+
+function chipDiente(d) {
+  return domEl('span',
+    'inline-flex items-center rounded-full bg-primary-50 text-primary-700 border border-primary-200 px-2 py-0.5 font-semibold tabular-nums',
+    textoDiente(d));
+}
+
+function pintarDientesLinea(nodo) {
+  const cont = nodo.querySelector('.l-dientes');
+  cont.replaceChildren();
+  // Sin CRM no hay odontograma al que mandar los dientes.
+  if (crmPacientes === null) { cont.style.display = 'none'; return; }
+  cont.style.display = '';
+  // Editar mueve un solo renglón por el PUT de siempre: los dientes se ven,
+  // pero se corrigen en el odontograma del paciente.
+  if (editingId) {
+    const guardados = nodo._dientesGuardados || [];
+    if (!guardados.length) { cont.style.display = 'none'; return; }
+    cont.appendChild(domEl('span', 'text-text-muted', 'Dientes:'));
+    guardados.forEach(d => cont.appendChild(chipDiente(d)));
+    cont.appendChild(domEl('span', 'text-text-muted', 'Para cambiarlos usa el odontograma del paciente.'));
+    return;
+  }
+  const dientes = nodo._dientes || [];
+  const pac = pacienteDeLinea(nodo);
+  const boton = document.createElement('button');
+  boton.type = 'button';
+  boton.className = 'l-btn-dientes inline-flex items-center gap-1 text-primary-600 font-semibold hover:underline cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline';
+  boton.appendChild(domIcon('smile', 'h-3.5 w-3.5'));
+  boton.appendChild(document.createTextNode(
+    dientes.length ? 'Cambiar dientes' : 'Marcar dientes trabajados (opcional)'));
+  boton.disabled = !pac;
+  if (!pac) boton.title = 'Elige primero al paciente';
+  boton.addEventListener('click', () => abrirDientes(nodo));
+  cont.appendChild(boton);
+  dientes.forEach(d => cont.appendChild(chipDiente(d)));
+  if (window.lucide) lucide.createIcons();
+}
+
+// Llamada cuando cambia el paciente (de la visita o de la línea).
+function revisarDientesLinea(nodo) {
+  if (!nodo.querySelector('.l-dientes')) return;
+  const pac = pacienteDeLinea(nodo);
+  if ((nodo._dientes || []).length && (!pac || pac.clave !== nodo._dientesClave)) {
+    nodo._dientes = [];
+    nodo._dientesClave = null;
+    Toast.warning('Cambiaste de paciente: se quitaron los dientes elegidos');
+  }
+  pintarDientesLinea(nodo);
+}
+
+// Un paciente que todavía no está en el CRM no tiene odontograma: se le
+// muestra la dentición permanente completa (sin fecha de nacimiento el
+// servidor también lo trata como adulto).
+function odontogramaVacio() {
+  const numeros = [1, 2, 3, 4].flatMap(q => [1, 2, 3, 4, 5, 6, 7, 8].map(n => q * 10 + n));
+  return {
+    paciente: { denticion: 'permanente' },
+    dientes: numeros.map(n => ({
+      numero: n, temporal: false, estado: 'presente', tratamientos: [], estado_pintado: null,
+    })),
+  };
+}
+
+async function odontogramaDe(pac) {
+  if (!pac.id) return odontogramaVacio();
+  if (!odontogramasCache.has(pac.id)) {
+    odontogramasCache.set(pac.id, await API.get(`/crm/pacientes/${pac.id}/odontograma`));
+  }
+  return odontogramasCache.get(pac.id);
+}
+
+const selectorDientes = { nodo: null, data: null, clave: null, elegidos: new Map() };
+
+function pintarSelectorDientes() {
+  const data = selectorDientes.data;
+  Arcadas.render(document.getElementById('dientes-svg'), data.dientes, {
+    denticion: data.paciente.denticion,
+    seleccionados: selectorDientes.elegidos.keys(),
+    // Solo dientes presentes (misma regla que el servidor). Los que ya tienen
+    // tratamientos se ven con su estado y sí se pueden elegir.
+    atenuar: d => d.estado !== 'presente',
+    onClick: n => {
+      const d = data.dientes.find(x => x.numero === n);
+      if (!d || d.estado !== 'presente') return;
+      if (selectorDientes.elegidos.has(n)) selectorDientes.elegidos.delete(n);
+      else selectorDientes.elegidos.set(n, new Set());
+      pintarSelectorDientes();
+    },
+  });
+  const lista = document.getElementById('dientes-elegidos');
+  lista.replaceChildren();
+  const numeros = [...selectorDientes.elegidos.keys()].sort((a, b) => a - b);
+  if (!numeros.length) {
+    lista.appendChild(domEl('p', 'text-sm text-text-muted', 'Sin dientes elegidos.'));
+    return;
+  }
+  numeros.forEach(n => {
+    const caras = selectorDientes.elegidos.get(n);
+    const fila = domEl('div', 'flex flex-wrap items-center gap-2');
+    fila.appendChild(domEl('span', 'text-sm font-bold w-8 tabular-nums', String(n)));
+    Arcadas.CARAS.forEach(c => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      const activa = caras.has(c);
+      b.className = 'w-7 h-7 rounded border text-xs font-bold cursor-pointer '
+        + (activa ? 'bg-primary-500 border-primary-500 text-white' : 'border-border text-text-secondary');
+      b.textContent = Arcadas.etiquetaCara(n, c);
+      b.setAttribute('aria-pressed', activa ? 'true' : 'false');
+      b.addEventListener('click', () => {
+        if (caras.has(c)) caras.delete(c); else caras.add(c);
+        pintarSelectorDientes();
+      });
+      fila.appendChild(b);
+    });
+    const quitar = document.createElement('button');
+    quitar.type = 'button';
+    quitar.className = 'text-xs text-danger-600 hover:underline cursor-pointer ml-2';
+    quitar.textContent = 'Quitar';
+    quitar.addEventListener('click', () => { selectorDientes.elegidos.delete(n); pintarSelectorDientes(); });
+    fila.appendChild(quitar);
+    lista.appendChild(fila);
+  });
+}
+
+async function abrirDientes(nodo) {
+  const pac = pacienteDeLinea(nodo);
+  if (!pac) { Toast.warning('Elige primero al paciente'); return; }
+  let data;
+  try {
+    data = await odontogramaDe(pac);
+  } catch (error) {
+    Toast.error(error.message || 'No se pudo cargar el odontograma del paciente');
+    return;
+  }
+  selectorDientes.nodo = nodo;
+  selectorDientes.data = data;
+  selectorDientes.clave = pac.clave;
+  selectorDientes.elegidos = new Map((nodo._dientes || []).map(d => [d.numero, new Set(d.caras)]));
+  const trat = nodo.querySelector('.l-tratamiento').value.trim();
+  document.getElementById('dientes-subtitulo').textContent =
+    `${pac.nombre} · ${trat || 'Tratamiento sin nombre'}`;
+  document.getElementById('dientes-aviso-nuevo').classList.toggle('hidden', !!pac.id);
+  pintarSelectorDientes();
+  document.getElementById('modal-dientes').classList.remove('hidden');
+}
+
+// A mano y no con Modal.close: el formulario del ingreso sigue abierto debajo
+// y Modal.close le devolvería el scroll al body.
+function cerrarDientes() {
+  document.getElementById('modal-dientes').classList.add('hidden');
+  selectorDientes.nodo = null;
+}
+
+function confirmarDientes() {
+  const nodo = selectorDientes.nodo;
+  if (!nodo) { cerrarDientes(); return; }
+  // Las caras viajan en el orden canónico O, M, D, V, L.
+  nodo._dientes = [...selectorDientes.elegidos.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([numero, caras]) => ({ numero, caras: Arcadas.CARAS.filter(c => caras.has(c)) }));
+  nodo._dientesClave = nodo._dientes.length ? selectorDientes.clave : null;
+  pintarDientesLinea(nodo);
+  cerrarDientes();
+}
+
+document.querySelectorAll('[data-dientes-cancelar]').forEach(
+  b => b.addEventListener('click', cerrarDientes),
+);
+document.getElementById('btn-dientes-listo').addEventListener('click', confirmarDientes);
 
 // El paciente_id de un nombre: el del CRM si ya existe, si no lo crea. El
 // `cache` vive lo que dura un guardado: si dos líneas traen al mismo paciente
@@ -569,7 +815,15 @@ function renderTable_() {
       return wrap;
     } },
     { key: 'paciente', label: 'Paciente' },
-    { key: 'tratamiento_id', label: 'Tratamiento', render: (v, row) => v ? findName(tratamientos, v) : (row.nombre_tratamiento || '-') },
+    { key: 'tratamiento_id', label: 'Tratamiento', render: (v, row) => {
+      const nombre = v ? findName(tratamientos, v) : (row.nombre_tratamiento || '-');
+      if (!(row.dientes || []).length) return nombre;
+      // Los dientes trabajados, para ubicar el tratamiento sin abrir el odontograma.
+      const wrap = domEl('span', '', nombre);
+      wrap.appendChild(domEl('span', 'ml-1 text-xs text-text-muted tabular-nums',
+        '· ' + row.dientes.map(d => d.numero).join(', ')));
+      return wrap;
+    } },
     { key: 'especialista_id', label: 'Especialista', render: v => findName(especialistas, v) },
     { key: 'metodo_pago_id', label: 'Metodo Pago', render: v => findName(metodosPago, v) },
     // El folio del ticket: las filas de una misma visita lo comparten, y esa es
@@ -645,6 +899,7 @@ function openCreate() {
   // cierre hasta que se corrija (en vez de perderse en silencio).
   document.getElementById('f-metodo').value = '';
   cuponOriginalEdit = null;
+  odontogramasCache.clear();
   reiniciarLineas();
   document.getElementById('btn-agregar-linea').style.display = '';
   aplicarTurnoAlFormulario();
@@ -689,6 +944,7 @@ function openEdit(row) {
     comisionDoctor: row.comision_doctor ?? '',
     especialista: especialistas.find(e => String(e.id) === String(row.especialista_id))?.nombre || '',
     cuponCodigo: row.cupon_codigo || '',
+    dientesGuardados: row.dientes || [],
   }], { preservarComisionBancaria: true });
   document.getElementById('btn-agregar-linea').style.display = 'none';
   Modal.open('modal-form');
@@ -734,6 +990,10 @@ function agregarLinea(datos) {
   // línea se vuelve invisible (no se quita, para no descuadrar la rejilla).
   nodo.querySelector('.l-paciente-wrap').classList.toggle('invisible', !!editingId);
   nodo.querySelector('.l-paciente').addEventListener('input', () => syncPacienteLinea(nodo));
+  nodo._dientes = [];
+  nodo._dientesClave = null;
+  nodo._dientesGuardados = (datos && datos.dientesGuardados) || [];
+  pintarDientesLinea(nodo);
   nodo.querySelector('.l-tratamiento').addEventListener('change', () => {
     recalcularLinea(nodo);
     // El cupón está atado a un tratamiento concreto: cambiar de tratamiento
@@ -937,6 +1197,10 @@ function lineasConPosicion() {
         // decirle "quitaron el cupón" y le borraría el suyo a un ingreso viejo
         // que se abrió solo para corregirle un comentario.
         ...(cuponesActivos ? { cupon_codigo: codigo } : {}),
+        // Dientes trabajados: solo en el alta (el PUT de editar no los mueve).
+        ...(!editingId && (l._dientes || []).length
+          ? { dientes: l._dientes.map(d => ({ numero: d.numero, caras: [...d.caras] })) }
+          : {}),
       },
     };
   }).filter(x => x.datos.monto > 0 || x.datos.nombre_tratamiento);

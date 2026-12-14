@@ -41,6 +41,15 @@ class IngresoSchema(Schema):
     created_at = fields.DateTime(dump_only=True)
 
 
+class DienteLineaSchema(Schema):
+    """Un diente trabajado en la línea (FDI) y, opcional, sus caras."""
+    class Meta:
+        unknown = EXCLUDE
+
+    numero = fields.Int(required=True)
+    caras = fields.List(fields.Str(), load_default=list)
+
+
 class LineaVisitaSchema(Schema):
     """Un tratamiento dentro de una visita."""
     class Meta:
@@ -61,6 +70,9 @@ class LineaVisitaSchema(Schema):
     # del CRM es a donde tiene que llegar.
     paciente = fields.Str(allow_none=True, load_default=None)
     paciente_id = fields.Int(allow_none=True, load_default=None)
+    # Dientes donde se hizo ESTE tratamiento. Van al odontograma del paciente
+    # de la línea como `realizado`; exigen paciente del CRM.
+    dientes = fields.List(fields.Nested(DienteLineaSchema), load_default=list)
 
 
 class VisitaSchema(Schema):

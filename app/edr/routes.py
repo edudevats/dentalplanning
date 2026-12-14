@@ -34,8 +34,12 @@ from app.crm.services import (
 edr_bp = Blueprint("edr", __name__, url_prefix="/api/v1/edr")
 
 
-def _enrich_ingreso(ingreso):
+def _enrich_ingreso(ingreso, dientes=None):
     data = IngresoSchema().dump(ingreso)
+    # Dientes trabajados (odontograma). Quien lista muchos los pasa ya
+    # resueltos en una sola consulta (ver `_dientes_de`).
+    data["dientes"] = (dientes if dientes is not None
+                       else _dientes_de([ingreso]).get(ingreso.id, []))
     data["especialista_nombre"] = ingreso.especialista.nombre if ingreso.especialista else None
     data["metodo_pago_nombre"] = ingreso.metodo_pago.nombre if ingreso.metodo_pago else None
     data["estrategia_nombre"] = ingreso.estrategia.nombre if ingreso.estrategia else None
@@ -45,6 +49,11 @@ def _enrich_ingreso(ingreso):
     data["ticket_folio"] = tk.folio if tk else None
     data["ticket_folio_display"] = tk.folio_display if tk else None
     return data
+
+
+def _dientes_de(ingresos):
+    from app.crm.odontograma import dientes_por_ingreso
+    return dientes_por_ingreso(g.tenant_id, [i.id for i in ingresos])
 
 
 # ── INGRESOS ──
@@ -65,7 +74,8 @@ def listar_ingresos():
         *filtro_mes(Ingreso.fecha, year, month),
     ).order_by(Ingreso.fecha).all()
 
-    return jsonify([_enrich_ingreso(i) for i in ingresos])
+    dientes = _dientes_de(ingresos)
+    return jsonify([_enrich_ingreso(i, dientes.get(i.id, [])) for i in ingresos])
 
 
 @edr_bp.route("/ingresos", methods=["POST"])
@@ -136,8 +146,9 @@ def crear_visita():
         return jsonify({"error": str(e)}), 400
 
     db.session.commit()
+    dientes = _dientes_de(ingresos)
     return jsonify({
-        "ingresos": [_enrich_ingreso(i) for i in ingresos],
+        "ingresos": [_enrich_ingreso(i, dientes.get(i.id, [])) for i in ingresos],
         "visita_uid": visita_uid,
         "ticket_id": ticket.id if ticket else None,
         "ticket_folio_display": ticket.folio_display if ticket else None,

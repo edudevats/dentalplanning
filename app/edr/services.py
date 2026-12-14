@@ -159,6 +159,23 @@ def _paciente_de_linea(comun, linea, con_crm):
     return {"paciente": nombre, "paciente_id": pid or None, "clave": clave}
 
 
+def _dientes_de_linea(tenant_id, linea, pac, con_crm):
+    """Valida los dientes de una línea contra el odontograma de SU paciente.
+
+    Devuelve [(numero, caras)] o []. No escribe nada: se llama antes de crear
+    los ingresos para que un diente inválido no deje media visita capturada.
+    """
+    dientes = linea.get("dientes") or []
+    if not dientes:
+        return []
+    if not con_crm or not pac["paciente_id"]:
+        raise EdrError(
+            "Para marcar dientes el paciente debe estar registrado en el CRM."
+        )
+    from app.crm.odontograma import validar_dientes_concepto
+    return validar_dientes_concepto(tenant_id, pac["paciente_id"], dientes)
+
+
 def crear_ingresos_visita(tenant_id, usuario, comun, lineas, ticket_folio=None):
     """Da de alta la visita completa: un ingreso por tratamiento.
 
@@ -219,6 +236,9 @@ def crear_ingresos_visita(tenant_id, usuario, comun, lineas, ticket_folio=None):
         comun["paciente_id"] = None
 
     pacientes = [_paciente_de_linea(comun, l, con_crm) for l in lineas]
+    dientes_por_linea = [
+        _dientes_de_linea(tenant_id, l, p, con_crm) for l, p in zip(lineas, pacientes)
+    ]
 
     # Un `visita_uid` por PACIENTE, no por cobro: la visita del CRM, el
     # historial y el detalle agrupan por esa llave, y si los tres hijos de una
@@ -288,6 +308,12 @@ def crear_ingresos_visita(tenant_id, usuario, comun, lineas, ticket_folio=None):
             if pac["paciente_id"] and pac["clave"] not in vistos:
                 vistos.add(pac["clave"])
                 sincronizar_visita_ingreso(ingreso)
+
+        # Los dientes trabajados van al odontograma ya como realizados.
+        from app.crm.odontograma import crear_dientes_de_ingreso
+        for ingreso, validados in zip(ingresos, dientes_por_linea):
+            if validados:
+                crear_dientes_de_ingreso(tenant_id, usuario.id, ingreso, validados)
 
     # Todo cobro sale con folio, se facture o no: es el número con el que el
     # paciente reclama. `factura` sólo decide si además se timbra.

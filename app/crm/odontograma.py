@@ -614,6 +614,55 @@ def crear_dientes_de_concepto(tenant_id, user_id, concepto, dientes_validados):
     return nuevas
 
 
+def crear_dientes_de_ingreso(tenant_id, user_id, ingreso, dientes_validados):
+    """Crea las piezas `realizado` de un ingreso recién insertado (con id).
+
+    Es lo mismo que asignar el ingreso a mano desde el odontograma, pero en el
+    momento del cobro: el doctor y la fecha son los del ingreso. Un ingreso
+    puede llevar varios dientes (p. ej. dos resinas cobradas en una línea).
+    """
+    nuevas = [
+        DienteTratamiento(
+            tenant_id=tenant_id,
+            paciente_id=ingreso.paciente_id,
+            numero=numero,
+            caras=caras,
+            estatus="realizado",
+            fecha_realizado=ingreso.fecha,
+            descripcion=ingreso.nombre_tratamiento or "Tratamiento",
+            tratamiento_id=ingreso.tratamiento_id,
+            especialista_id=ingreso.especialista_id,
+            ingreso_id=ingreso.id,
+            usuario_id=user_id,
+        )
+        for numero, caras in dientes_validados
+    ]
+    db.session.add_all(nuevas)
+    db.session.flush()
+    return nuevas
+
+
+def dientes_por_ingreso(tenant_id, ingreso_ids):
+    """{ingreso_id: [{numero, caras}]} ordenado por número, para la API."""
+    if not ingreso_ids:
+        return {}
+    filas = (
+        DienteTratamiento.query
+        .filter(
+            DienteTratamiento.tenant_id == tenant_id,
+            DienteTratamiento.ingreso_id.in_(ingreso_ids),
+        )
+        .order_by(DienteTratamiento.numero, DienteTratamiento.id)
+        .all()
+    )
+    salida = {}
+    for t in filas:
+        salida.setdefault(t.ingreso_id, []).append(
+            {"numero": t.numero, "caras": caras_lista(t.caras)},
+        )
+    return salida
+
+
 def dientes_por_concepto(tenant_id, concepto_ids):
     """{concepto_id: [{numero, caras}]} ordenado por número, para la API."""
     if not concepto_ids:
