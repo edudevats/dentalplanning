@@ -64,6 +64,9 @@ class PaymentSchema(Schema):
     # duplicado. ``billing_cycle_date`` se usa cuando el corte se crea manual.
     pending_payment_id = fields.Int(load_default=None)
     billing_cycle_date = fields.Date(load_default=None)
+    # Al liquidar un corte, sustituye el "un mes después del corte" por una
+    # fecha elegida (p. ej. una clínica que regresa tras cancelar).
+    proximo_cobro = fields.Date(load_default=None)
     clip_payment_id = fields.Str(dump_only=True)
     clip_status = fields.Str(dump_only=True)
 

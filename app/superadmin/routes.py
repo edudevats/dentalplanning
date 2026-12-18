@@ -287,6 +287,16 @@ def _settle_variable_payment(payment, sub, tenant, data):
         raise ValueError(
             "Los pagos por Clip se concilian con su webhook; selecciona un método manual."
         )
+    proximo_manual = data.get("proximo_cobro")
+    if (
+        proximo_manual
+        and payment.billing_cycle_date
+        and proximo_manual <= payment.billing_cycle_date
+    ):
+        raise ValueError(
+            "El próximo cobro debe ser posterior a la fecha del corte "
+            f"({payment.billing_cycle_date.isoformat()})."
+        )
 
     payment.fecha = data["fecha"]
     payment.metodo = method
@@ -306,6 +316,8 @@ def _settle_variable_payment(payment, sub, tenant, data):
                 sub.proximo_cobro = next_cycle
         elif payment.periodo_fin:
             sub.proximo_cobro = payment.periodo_fin + timedelta(days=1)
+        if proximo_manual:
+            sub.proximo_cobro = proximo_manual
         if sub.clip_checkout_id == payment.clip_payment_id:
             sub.clip_checkout_id = None
         if sub.plan and sub.plan.cupo_maximo is not None and not sub.counted_in_cupo:
@@ -1636,6 +1648,7 @@ def create_payment():
         try:
             _settle_variable_payment(payment, sub, tenant, data)
         except ValueError as exc:
+            db.session.rollback()
             return jsonify({"error": str(exc)}), 400
         db.session.flush()
         log_admin_action(
@@ -1649,6 +1662,11 @@ def create_payment():
                 "metodo": payment.metodo,
                 "billing_cycle_date": payment.billing_cycle_date.isoformat(),
                 "created": created,
+                "proximo_cobro": (
+                    sub.proximo_cobro.isoformat()
+                    if sub and sub.proximo_cobro else None
+                ),
+                "proximo_cobro_manual": bool(data.get("proximo_cobro")),
             },
         )
         db.session.commit()

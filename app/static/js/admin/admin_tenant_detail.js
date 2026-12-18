@@ -799,11 +799,14 @@
       isMonthlyCharge ? `Pago manual del corte ${monthlyCharge.billing_cycle_date}` : '',
       2,
     );
+    // En modo corte mensual el "Próximo cobro" trae por defecto un mes después
+    // del corte, pero sigue editable (p. ej. una clínica que regresa tras
+    // cancelar y debe cobrarse a partir de su fecha de regreso).
+    const defaultProximo = isMonthlyCharge ? pFin.value : null;
     if (isMonthlyCharge) {
       pIni.readOnly = true;
-      pFin.readOnly = true;
       pIni.classList.add('opacity-75', 'cursor-not-allowed');
-      pFin.classList.add('opacity-75', 'cursor-not-allowed');
+      pFin.min = addDaysIso(monthlyCharge.billing_cycle_date, 1);
     }
 
     // Al elegir un plan se autollenan monto y periodo (editables).
@@ -857,7 +860,7 @@
     note.appendChild(noteIc);
     note.appendChild(document.createTextNode(
       isMonthlyCharge
-        ? 'Se liquidará el corte mensual existente sin crear un pago duplicado. La clínica quedará activa y el próximo cobro avanzará un mes.'
+        ? 'Se liquidará el corte mensual existente sin crear un pago duplicado. La clínica quedará activa y el próximo cobro avanzará un mes, salvo que cambies la fecha de "Próximo cobro".'
         : 'Al registrar el pago, la suscripción queda activa y el siguiente cobro será en la fecha de "Próximo cobro".'
     ));
     wrap.appendChild(note);
@@ -867,6 +870,9 @@
       primary: { label: isMonthlyCharge ? 'Marcar como pagado' : 'Registrar', onClick: async () => {
         if (!fecha.value || !monto.value || parseFloat(monto.value) <= 0) {
           throw new Error('Fecha y monto son obligatorios.');
+        }
+        if (isMonthlyCharge && !pFin.value) {
+          throw new Error('Indica la fecha del próximo cobro.');
         }
         await adminApi.post('/payments', {
           tenant_id: tenantId,
@@ -880,6 +886,8 @@
             ? monthlyCharge.id : undefined,
           billing_cycle_date: isMonthlyCharge && !monthlyCharge.id
             ? monthlyCharge.billing_cycle_date : undefined,
+          proximo_cobro: isMonthlyCharge && pFin.value !== defaultProximo
+            ? pFin.value : undefined,
         });
         Toast.show(
           isMonthlyCharge ? 'Corte mensual marcado como pagado' : 'Pago registrado',
