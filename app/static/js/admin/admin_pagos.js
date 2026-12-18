@@ -48,14 +48,26 @@
     renderRows(payments);
   }
 
+  const CLIP_LABEL = {
+    PAID: 'Pagado', PENDING: 'Pendiente', OVERDUE: 'Vencido',
+    FAILED: 'Fallido', EXPIRED: 'Expirado', CANCELLED: 'Cancelado',
+  };
+
+  function estadoPago(clipStatus) {
+    if (clipStatus === 'PENDING' || clipStatus === 'OVERDUE') return 'pendiente';
+    if (clipStatus === 'FAILED' || clipStatus === 'EXPIRED' || clipStatus === 'CANCELLED') return 'fallido';
+    return 'cobrado';
+  }
+
   function renderRows(pagos) {
     const tbody = document.getElementById('pagos-rows');
     invDom.clearChildren(tbody);
     document.getElementById('empty-state').classList.toggle('hidden', pagos.length > 0);
 
-    let total = 0;
+    // Solo es dinero real lo manual (sin clip_status) y lo que Clip marca PAID.
+    const tot = { cobrado: 0, pendiente: 0, fallido: 0 };
     pagos.forEach(p => {
-      total += Number(p.monto) || 0;
+      tot[estadoPago(p.clip_status)] += Number(p.monto) || 0;
       const tr = document.createElement('tr');
       tr.className = 'hover:bg-cs-surface-container transition-colors duration-200';
 
@@ -66,14 +78,17 @@
         { v: p.tenant_name || '—', cls: 'font-semibold text-cs-on-surface' },
         { v: currency(p.monto), cls: 'text-right font-cs-display font-semibold text-cs-on-surface' },
         { v: p.metodo },
-        { v: p.clip_status || '—', badge: p.metodo === 'clip' && p.clip_status },
+        { v: p.clip_status || '—', badge: Boolean(p.clip_status) },
         { v: periodo },
         { v: p.comentarios || '—' },
       ];
       const BADGE_COLORS = {
-        PAID:    'bg-green-500/15 text-green-400',
-        PENDING: 'bg-yellow-500/15 text-yellow-400',
-        FAILED:  'bg-red-500/15 text-red-400',
+        PAID:      'bg-green-500/15 text-green-700',
+        PENDING:   'bg-yellow-500/20 text-yellow-800',
+        OVERDUE:   'bg-yellow-500/20 text-yellow-800',
+        FAILED:    'bg-red-500/15 text-red-700',
+        EXPIRED:   'bg-red-500/15 text-red-700',
+        CANCELLED: 'bg-red-500/15 text-red-700',
       };
       cells.forEach(({ v, cls, badge }) => {
         const td = document.createElement('td');
@@ -81,7 +96,7 @@
         if (badge) {
           const span = document.createElement('span');
           span.className = `inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${BADGE_COLORS[v] || 'bg-cs-surface-container text-cs-on-surface-var'}`;
-          span.textContent = v;
+          span.textContent = CLIP_LABEL[v] || v;
           td.appendChild(span);
         } else {
           td.textContent = v;
@@ -101,7 +116,9 @@
       tbody.appendChild(tr);
     });
 
-    document.getElementById('total-pagos').textContent = currency(total);
+    document.getElementById('total-pagos').textContent = currency(tot.cobrado);
+    document.getElementById('total-pendiente').textContent = currency(tot.pendiente);
+    document.getElementById('total-fallido').textContent = currency(tot.fallido);
     document.getElementById('conteo-pagos').textContent = `${pagos.length} pago${pagos.length === 1 ? '' : 's'}`;
   }
 
@@ -253,10 +270,25 @@
     }
   }
 
+  // Permite enlazar a la lista ya filtrada (p. ej. desde el dashboard:
+  // /admin/pagos?clip_status=PENDING).
+  function applyUrlFilters() {
+    const qs = new URLSearchParams(window.location.search);
+    const map = {
+      tenant_id: 'filter-tenant', desde: 'filter-desde', hasta: 'filter-hasta',
+      metodo: 'filter-metodo', clip_status: 'filter-clip-status',
+    };
+    Object.entries(map).forEach(([param, id]) => {
+      const v = qs.get(param);
+      if (v) document.getElementById(id).value = v;
+    });
+  }
+
   async function init() {
     wireFilters();
     try {
       await populateTenantFilter();
+      applyUrlFilters();
       await refresh();
     } catch (err) {
       console.error(err);

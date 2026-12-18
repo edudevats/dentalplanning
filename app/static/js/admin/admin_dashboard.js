@@ -111,49 +111,334 @@
     } catch (_) {}
   }
 
-  async function loadMrr() {
-    const data = await adminApi.get('/stats/mrr');
-    document.getElementById('mrr-actual').textContent = currency(data.mrr_actual);
-    const labels = data.serie.map(p => formatMonth(p.mes + '-01'));
-    const values = data.serie.map(p => p.total);
+  // ── Ingresos de la web ────────────────────────────────────────────────────
+  const COLOR_COBRADO = '#005db6';
+  const COLOR_PENDIENTE = '#e3a008';
+  const METODO_LABEL = {
+    transferencia: 'Transferencia', efectivo: 'Efectivo', tarjeta: 'Tarjeta',
+    clip: 'Clip', otro: 'Otro',
+  };
+  let ingresos = null;
+  let mesesSel = 12;
+  let desgloseSel = 'por_plan';
+
+  // Montos cortos para ejes: $950, $1.5k, $12k, $1.2M
+  function currencyShort(v) {
+    const n = Number(v) || 0;
+    if (Math.abs(n) >= 1e6) return `$${(n / 1e6).toFixed(1)}M`;
+    if (Math.abs(n) >= 1e3) return `$${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k`;
+    return `$${n.toFixed(0)}`;
+  }
+
+  function marcarActivo(selector, attr, valor) {
+    document.querySelectorAll(selector).forEach(b => {
+      const on = b.dataset[attr] === String(valor);
+      b.classList.toggle('bg-cs-surface-bright', on);
+      b.classList.toggle('text-cs-on-surface', on);
+      b.classList.toggle('shadow-sm', on);
+      b.classList.toggle('text-cs-on-surface-var', !on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
+  function renderIngresosKpis(d) {
+    const grid = document.getElementById('ingresos-kpis');
+    invDom.clearChildren(grid);
+    grid.appendChild(kpiCard({
+      label: 'MRR',
+      value: currency(d.mrr),
+      icon: 'repeat',
+      hint: `${d.clientes_pago} clínicas de paga · ${currency(d.arpu)} promedio`,
+      href: '/admin/tenants?tipo=paga',
+    }));
+    grid.appendChild(kpiCard({
+      label: 'ARR',
+      value: currency(d.arr),
+      icon: 'trending-up',
+      hint: 'MRR × 12, si nadie cancela',
+    }));
+    grid.appendChild(kpiCard({
+      label: 'Cobrado este mes',
+      value: currency(d.cobrado_mes),
+      icon: 'wallet',
+      hint: `${currency(d.cobrado_mes_anterior)} en todo el mes anterior`,
+      href: '/admin/pagos',
+      delta: d.cobrado_mes - d.cobrado_mes_anterior,
+      deltaLabel: etiquetaMesAnterior(d.mes_anterior),
+      deltaFormat: currency,
+    }));
+    grid.appendChild(kpiCard({
+      label: 'Pendiente en Clip',
+      value: currency(d.pendiente_total),
+      icon: 'hourglass',
+      hint: d.pendiente_count
+        ? `${d.pendiente_count} cobro${d.pendiente_count === 1 ? '' : 's'} sin pagar`
+        : 'Sin cobros pendientes',
+      href: '/admin/pagos?clip_status=PENDING',
+    }));
+  }
+
+  function renderSerie(d) {
+    const labels = d.serie.map(p => formatMonth(p.mes + '-01'));
+    document.getElementById('serie-subtitulo').textContent =
+      `${currency(d.cobrado_rango)} cobrados en los últimos ${d.meses} meses`;
 
     const ctx = document.getElementById('mrr-chart').getContext('2d');
     if (mrrChart) mrrChart.destroy();
+    const barra = {
+      borderRadius: 4, borderSkipped: 'start', maxBarThickness: 28,
+      borderColor: '#ffffff', borderWidth: { top: 2 },
+    };
     mrrChart = new Chart(ctx, {
-      type: 'line',
+      type: 'bar',
       data: {
         labels,
-        datasets: [{
-          label: 'MRR',
-          data: values,
-          borderColor: '#005db6',
-          backgroundColor: 'rgba(0, 93, 182, 0.12)',
-          tension: 0.35,
-          fill: true,
-          pointRadius: 3,
-          pointHoverRadius: 5,
-          pointBackgroundColor: '#005db6',
-        }],
+        datasets: [
+          { label: 'Cobrado', data: d.serie.map(p => p.cobrado),
+            backgroundColor: COLOR_COBRADO, stack: 'mes', ...barra },
+          { label: 'Pendiente en Clip', data: d.serie.map(p => p.pendiente),
+            backgroundColor: COLOR_PENDIENTE, stack: 'mes', ...barra },
+        ],
       },
       options: {
         responsive: true,
         maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
         plugins: {
           legend: { display: false },
           tooltip: {
-            callbacks: { label: (c) => currency(c.parsed.y) },
+            callbacks: {
+              label: (c) => `${c.dataset.label}: ${currency(c.parsed.y)}`,
+              footer: (items) => {
+                const p = d.serie[items[0].dataIndex];
+                return p.fallido ? `Fallido: ${currency(p.fallido)}` : '';
+              },
+            },
           },
         },
         scales: {
           y: {
+            stacked: true,
             beginAtZero: true,
-            ticks: { callback: (v) => currency(v) },
+            ticks: { callback: (v) => currencyShort(v), color: '#6b7280' },
             grid: { color: 'rgba(138, 145, 153, 0.15)' },
+            border: { display: false },
           },
-          x: { grid: { display: false } },
+          x: { stacked: true, grid: { display: false }, ticks: { color: '#6b7280' } },
         },
       },
     });
+
+    const tbody = document.getElementById('serie-tabla');
+    invDom.clearChildren(tbody);
+    d.serie.slice().reverse().forEach(p => {
+      const tr = document.createElement('tr');
+      [formatMonth(p.mes + '-01'), currency(p.cobrado), currency(p.pendiente), currency(p.fallido)]
+        .forEach((v, i) => {
+          const td = document.createElement('td');
+          td.className = `py-1.5 text-cs-on-surface ${i ? 'text-right tabular-nums' : ''}`;
+          td.textContent = v;
+          tr.appendChild(td);
+        });
+      tbody.appendChild(tr);
+    });
+  }
+
+  function renderDesglose() {
+    if (!ingresos) return;
+    marcarActivo('.ing-desglose', 'desglose', desgloseSel);
+    const rows = ingresos[desgloseSel] || [];
+    const total = rows.reduce((s, r) => s + r.total, 0);
+    document.getElementById('desglose-subtitulo').textContent =
+      `Cobrado por ${desgloseSel === 'por_plan' ? 'plan' : 'método'}, últimos ${ingresos.meses} meses`;
+    const list = document.getElementById('desglose-list');
+    invDom.clearChildren(list);
+    if (!rows.length) {
+      const li = document.createElement('li');
+      li.className = 'text-sm text-cs-on-surface-var py-6 text-center';
+      li.textContent = 'Sin cobros en este periodo';
+      list.appendChild(li);
+      return;
+    }
+    const max = rows[0].total || 1;
+    rows.forEach(r => {
+      const li = document.createElement('li');
+      li.className = 'space-y-1';
+      const top = document.createElement('div');
+      top.className = 'flex items-baseline justify-between gap-2 text-sm';
+      const name = document.createElement('span');
+      name.className = 'text-cs-on-surface font-medium truncate';
+      name.textContent = desgloseSel === 'por_metodo' ? (METODO_LABEL[r.nombre] || r.nombre) : r.nombre;
+      const val = document.createElement('span');
+      val.className = 'text-cs-on-surface tabular-nums shrink-0';
+      const pct = total ? Math.round((r.total / total) * 100) : 0;
+      val.textContent = `${currency(r.total)} · ${pct}%`;
+      top.appendChild(name);
+      top.appendChild(val);
+      const track = document.createElement('div');
+      track.className = 'h-2 rounded-full bg-cs-surface-container overflow-hidden';
+      const bar = document.createElement('div');
+      bar.className = 'h-full rounded-full';
+      bar.style.background = COLOR_COBRADO;
+      bar.style.width = `${Math.max(2, (r.total / max) * 100)}%`;
+      track.appendChild(bar);
+      li.appendChild(top);
+      li.appendChild(track);
+      list.appendChild(li);
+    });
+  }
+
+  // ── Clínicas por tipo de plan ─────────────────────────────────────────────
+  const TIPO_PLAN = {
+    paga:   { label: 'De paga',  cls: 'bg-cs-primary-container text-cs-on-primary-container' },
+    gratis: { label: 'Gratuito', cls: 'bg-cs-surface-container text-cs-on-surface-var' },
+    prueba: { label: 'Prueba',   cls: 'bg-cs-surface-container text-cs-on-surface-var' },
+  };
+
+  function renderTablaPlanes(d) {
+    const tbody = document.getElementById('planes-tabla');
+    invDom.clearChildren(tbody);
+    const filas = d.por_plan.slice();
+    if (d.sin_plan_vigente.clinicas) {
+      filas.push({ plan: 'Sin plan vigente', tipo: null, precio: null, ...d.sin_plan_vigente });
+    }
+    if (!filas.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 6;
+      td.className = 'py-6 text-center text-cs-on-surface-var';
+      td.textContent = 'Sin planes todavía';
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+    const max = Math.max(1, ...filas.map(f => f.clinicas));
+    filas.forEach(f => {
+      const tr = document.createElement('tr');
+      tr.className = 'border-t border-cs-surface-container';
+      const sinPlan = f.tipo === null;
+
+      const tdPlan = document.createElement('td');
+      tdPlan.className = `py-2 pr-3 font-medium ${sinPlan ? 'text-cs-on-surface-var italic' : 'text-cs-on-surface'}`;
+      tdPlan.textContent = f.plan;
+
+      const tdTipo = document.createElement('td');
+      tdTipo.className = 'py-2 pr-3';
+      if (!sinPlan) {
+        const t = TIPO_PLAN[f.tipo] || TIPO_PLAN.gratis;
+        const badge = document.createElement('span');
+        badge.className = `inline-flex px-2 py-0.5 rounded-md text-[11px] font-semibold ${t.cls}`;
+        badge.textContent = t.label;
+        tdTipo.appendChild(badge);
+      }
+
+      const tdPrecio = document.createElement('td');
+      tdPrecio.className = 'py-2 pr-3 text-right tabular-nums text-cs-on-surface-var';
+      tdPrecio.textContent = sinPlan ? '—' : currency(f.precio);
+
+      const tdClin = document.createElement('td');
+      tdClin.className = 'py-2 pr-3 text-right tabular-nums font-cs-display font-semibold text-cs-on-surface';
+      tdClin.textContent = String(f.clinicas);
+
+      const tdBar = document.createElement('td');
+      tdBar.className = 'py-2 pr-3';
+      const track = document.createElement('div');
+      track.className = 'h-2 rounded-full bg-cs-surface-container overflow-hidden';
+      const bar = document.createElement('div');
+      bar.className = 'h-full rounded-full';
+      bar.style.background = sinPlan ? '#9aa4b2' : (f.tipo === 'paga' ? '#005db6' : '#9aa4b2');
+      bar.style.width = f.clinicas ? `${Math.max(3, (f.clinicas / max) * 100)}%` : '0';
+      track.appendChild(bar);
+      tdBar.appendChild(track);
+
+      const tdUsr = document.createElement('td');
+      tdUsr.className = 'py-2 text-right tabular-nums text-cs-on-surface';
+      tdUsr.textContent = String(f.usuarios);
+
+      [tdPlan, tdTipo, tdPrecio, tdClin, tdBar, tdUsr].forEach(td => tr.appendChild(td));
+      tbody.appendChild(tr);
+    });
+  }
+
+  async function loadPlanes() {
+    const d = await adminApi.get('/stats/planes');
+    const pct = (n) => (d.total ? Math.round((n / d.total) * 100) : 0);
+
+    document.getElementById('planes-conversion').textContent = d.total
+      ? `${d.alguna_vez_pagaron} de ${d.total} clínicas han pagado alguna vez (${d.conversion_pct}%)`
+      : 'Sin clínicas aprobadas todavía';
+
+    const grupos = [
+      {
+        label: 'En plan de paga', value: d.de_paga, color: '#005db6',
+        hint: d.de_paga_por_plan.length
+          ? d.de_paga_por_plan.map(p => `${p.plan}: ${p.count}`).join(' · ')
+          : 'Ninguna por ahora',
+        href: '/admin/tenants?tipo=paga',
+      },
+      {
+        label: 'Solo plan gratuito', value: d.solo_gratis, color: '#9aa4b2',
+        hint: `${d.solo_gratis_activos} siguen usándolo · ${d.solo_gratis - d.solo_gratis_activos} ya no`,
+        href: '/admin/tenants?tipo=prueba',
+      },
+      {
+        label: 'Pagaron y se fueron', value: d.ex_paga, color: '#7c3aed',
+        hint: 'Tuvieron pagos, hoy sin plan de paga vigente',
+      },
+    ];
+
+    const barra = document.getElementById('planes-barra');
+    invDom.clearChildren(barra);
+    grupos.forEach(g => {
+      if (!g.value) return;
+      const seg = document.createElement('div');
+      seg.className = 'h-full';
+      seg.style.background = g.color;
+      seg.style.width = `${(g.value / d.total) * 100}%`;
+      seg.title = `${g.label}: ${g.value}`;
+      barra.appendChild(seg);
+    });
+
+    renderTablaPlanes(d);
+
+    const wrap = document.getElementById('planes-grupos');
+    invDom.clearChildren(wrap);
+    grupos.forEach(g => {
+      const el = document.createElement(g.href ? 'a' : 'div');
+      if (g.href) el.href = g.href;
+      el.className = 'rounded-md p-3 space-y-1'
+        + (g.href ? ' hover:bg-cs-surface-container transition-colors' : '');
+      const head = document.createElement('div');
+      head.className = 'flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-cs-on-surface-var';
+      const dot = document.createElement('span');
+      dot.className = 'w-2.5 h-2.5 rounded-sm shrink-0';
+      dot.style.background = g.color;
+      head.appendChild(dot);
+      head.appendChild(document.createTextNode(g.label));
+      const val = document.createElement('p');
+      val.className = 'font-cs-display text-3xl font-bold text-cs-on-surface';
+      val.textContent = String(g.value);
+      const sub = document.createElement('span');
+      sub.className = 'ml-2 text-sm font-medium text-cs-on-surface-var';
+      sub.textContent = `${pct(g.value)}%`;
+      val.appendChild(sub);
+      const hint = document.createElement('p');
+      hint.className = 'text-xs text-cs-on-surface-var';
+      hint.textContent = g.hint;
+      el.appendChild(head);
+      el.appendChild(val);
+      el.appendChild(hint);
+      wrap.appendChild(el);
+    });
+  }
+
+  async function loadIngresos() {
+    marcarActivo('.ing-rango', 'meses', mesesSel);
+    ingresos = await adminApi.get(`/stats/mrr?meses=${mesesSel}`);
+    renderIngresosKpis(ingresos);
+    renderSerie(ingresos);
+    renderDesglose();
+    if (typeof lucide !== 'undefined') lucide.createIcons();
   }
 
   function saludGroup({ title, icon, rows, valueKey, emptyLabel }) {
@@ -288,11 +573,19 @@
 
   async function init() {
     try {
-      await Promise.all([loadKpis(), loadMrr(), loadSalud(), loadUso('tratamientos')]);
+      await Promise.all([loadKpis(), loadIngresos(), loadPlanes(), loadSalud(), loadUso('tratamientos')]);
     } catch (err) {
       console.error(err);
       Toast.show(err.message || 'Error al cargar el dashboard', 'error');
     }
+    document.querySelectorAll('.ing-rango').forEach(b => b.addEventListener('click', () => {
+      mesesSel = Number(b.dataset.meses);
+      loadIngresos().catch(err => Toast.show(err.message, 'error'));
+    }));
+    document.querySelectorAll('.ing-desglose').forEach(b => b.addEventListener('click', () => {
+      desgloseSel = b.dataset.desglose;
+      renderDesglose();
+    }));
     document.getElementById('uso-metric').addEventListener('change', (e) => {
       loadUso(e.target.value).catch(err => Toast.show(err.message, 'error'));
     });

@@ -1925,42 +1925,227 @@ def stats_overview():
     })
 
 
+# Estado de un Payment para el panel de ingresos. Un pago sin clip_status es
+# manual (transferencia, efectivo...) y se registra ya cobrado. Los cobros de
+# Clip nacen PENDING y solo son dinero real cuando el webhook los marca PAID.
+CLIP_PENDIENTES = ("PENDING", "OVERDUE")
+CLIP_FALLIDOS = ("FAILED", "EXPIRED", "CANCELLED")
+RANGOS_MESES = (6, 12, 24)
+
+
+def _estado_pago(clip_status):
+    if clip_status in CLIP_PENDIENTES:
+        return "pendiente"
+    if clip_status in CLIP_FALLIDOS:
+        return "fallido"
+    return "cobrado"
+
+
+def _mes_inicio(year, month):
+    """Primer día del mes (year, month), aceptando meses <= 0 o > 12."""
+    year += (month - 1) // 12
+    month = (month - 1) % 12 + 1
+    return date(year, month, 1)
+
+
 @superadmin_bp.route("/stats/mrr", methods=["GET"])
 @require_superuser
 def stats_mrr():
-    today = date.today()
-    inicio_mes = date(today.year, today.month, 1)
+    """Ingresos del SaaS: MRR real, cobrado por mes y desglose del periodo.
 
-    mrr_actual = (
-        db.session.query(func.coalesce(func.sum(Payment.monto), 0.0))
+    - ``mrr``: suma de la mensualidad de cada suscripción de paga vigente
+      (activa o en gracia, de una clínica activa). Es lo que se espera cobrar
+      cada mes, no lo que entró.
+    - ``serie``: por mes, lo cobrado, lo pendiente en Clip y lo fallido.
+    - ``por_plan`` / ``por_metodo``: lo cobrado en el rango, ordenado de mayor
+      a menor. El plan es el actual de la suscripción del pago.
+    """
+    try:
+        meses = int(request.args.get("meses", 12))
+    except ValueError:
+        meses = 0
+    if meses not in RANGOS_MESES:
+        return jsonify({"error": f"meses debe ser uno de {list(RANGOS_MESES)}"}), 400
+
+    today = get_today()
+    inicio_mes = date(today.year, today.month, 1)
+    inicio_rango = _mes_inicio(today.year, today.month - (meses - 1))
+    inicio_mes_anterior = _mes_inicio(today.year, today.month - 1)
+
+    # Una sola consulta para el rango; se agrupa en Python para no depender de
+    # funciones de fecha distintas entre SQLite (tests) y MySQL (producción).
+    pagos = (
+        db.session.query(Payment.fecha, Payment.monto, Payment.metodo,
+                         Payment.clip_status, Plan.nombre)
         .join(Tenant, Tenant.id == Payment.tenant_id)
+        .outerjoin(Subscription, Subscription.id == Payment.subscription_id)
+        .outerjoin(Plan, Plan.id == Subscription.plan_id)
         .filter(Tenant.slug != SYSTEM_TENANT_SLUG)
-        .filter(Payment.fecha >= inicio_mes)
-        .scalar()
+        .filter(Payment.fecha >= min(inicio_rango, inicio_mes_anterior))
+        .all()
     )
 
-    serie = []
-    for i in range(11, -1, -1):
-        year = today.year
-        month = today.month - i
-        while month <= 0:
-            month += 12
-            year -= 1
-        ini = date(year, month, 1)
-        if month == 12:
-            fin = date(year + 1, 1, 1)
-        else:
-            fin = date(year, month + 1, 1)
-        total = (
-            db.session.query(func.coalesce(func.sum(Payment.monto), 0.0))
-            .join(Tenant, Tenant.id == Payment.tenant_id)
-            .filter(Tenant.slug != SYSTEM_TENANT_SLUG)
-            .filter(Payment.fecha >= ini, Payment.fecha < fin)
-            .scalar()
-        )
-        serie.append({"mes": ini.isoformat()[:7], "total": float(total or 0)})
+    serie = {}
+    for i in range(meses):
+        serie[_mes_inicio(inicio_rango.year, inicio_rango.month + i).strftime("%Y-%m")] = {
+            "cobrado": 0.0, "pendiente": 0.0, "fallido": 0.0,
+        }
+    por_plan, por_metodo = {}, {}
+    cobrado_mes = cobrado_mes_anterior = 0.0
+    for fecha, monto, metodo, clip_status, plan_nombre in pagos:
+        monto = float(monto or 0)
+        estado = _estado_pago(clip_status)
+        mes = fecha.strftime("%Y-%m")
+        if mes in serie:
+            serie[mes][estado] += monto
+        if estado != "cobrado":
+            continue
+        if fecha >= inicio_mes:
+            cobrado_mes += monto
+        elif fecha >= inicio_mes_anterior:
+            cobrado_mes_anterior += monto
+        if fecha >= inicio_rango:
+            plan_key = plan_nombre or "Sin plan"
+            por_plan[plan_key] = por_plan.get(plan_key, 0.0) + monto
+            por_metodo[metodo] = por_metodo.get(metodo, 0.0) + monto
 
-    return jsonify({"mrr_actual": float(mrr_actual or 0), "serie": serie})
+    pendientes = (
+        db.session.query(func.count(Payment.id), func.coalesce(func.sum(Payment.monto), 0.0))
+        .join(Tenant, Tenant.id == Payment.tenant_id)
+        .filter(Tenant.slug != SYSTEM_TENANT_SLUG)
+        .filter(Payment.clip_status.in_(CLIP_PENDIENTES))
+        .one()
+    )
+
+    subs_de_paga = (
+        db.session.query(Plan.precio_mensual)
+        .join(Subscription, Subscription.plan_id == Plan.id)
+        .join(Tenant, Tenant.id == Subscription.tenant_id)
+        .filter(Tenant.slug != SYSTEM_TENANT_SLUG)
+        .filter(Tenant.status == TENANT_STATUS_ACTIVE)
+        .filter(Subscription.estado.in_((SUBSCRIPTION_ACTIVA, SUBSCRIPTION_GRACIA)))
+        .filter(_filtro_plan_de_pago())
+        .all()
+    )
+    mrr = sum(float(p[0] or 0) for p in subs_de_paga)
+    clientes_pago = len(subs_de_paga)
+
+    def _ordenado(d):
+        return [{"nombre": k, "total": round(v, 2)}
+                for k, v in sorted(d.items(), key=lambda kv: kv[1], reverse=True)]
+
+    return jsonify({
+        "meses": meses,
+        "mrr": round(mrr, 2),
+        "arr": round(mrr * 12, 2),
+        "clientes_pago": clientes_pago,
+        "arpu": round(mrr / clientes_pago, 2) if clientes_pago else 0.0,
+        "cobrado_mes": round(cobrado_mes, 2),
+        "cobrado_mes_anterior": round(cobrado_mes_anterior, 2),
+        "mes_anterior": inicio_mes_anterior.strftime("%Y-%m"),
+        "pendiente_count": int(pendientes[0] or 0),
+        "pendiente_total": round(float(pendientes[1] or 0), 2),
+        "serie": [{"mes": k, **{e: round(v, 2) for e, v in vals.items()}}
+                  for k, vals in serie.items()],
+        "cobrado_rango": round(sum(v["cobrado"] for v in serie.values()), 2),
+        "por_plan": _ordenado(por_plan),
+        "por_metodo": _ordenado(por_metodo),
+    })
+
+
+@superadmin_bp.route("/stats/planes", methods=["GET"])
+@require_superuser
+def stats_planes():
+    """Clínicas por tipo de plan: de paga hoy, solo gratuito, o pagaron y se fueron.
+
+    Cada clínica tiene una sola suscripción (la actual), así que "alguna vez
+    pagó" se deduce de tener al menos un pago cobrado (manual o Clip PAID).
+    Solo cuentan clínicas aprobadas (activas o suspendidas).
+    """
+    clinicas = (
+        db.session.query(Tenant.id, Tenant.status, Subscription.estado,
+                         Plan.nombre, Plan.precio_mensual, Plan.es_temporal)
+        .outerjoin(Subscription, Subscription.tenant_id == Tenant.id)
+        .outerjoin(Plan, Plan.id == Subscription.plan_id)
+        .filter(Tenant.slug != SYSTEM_TENANT_SLUG)
+        .filter(Tenant.status.in_((TENANT_STATUS_ACTIVE, TENANT_STATUS_SUSPENDED)))
+        .all()
+    )
+    pagaron = {
+        r[0] for r in db.session.query(Payment.tenant_id)
+        .filter(db.or_(Payment.clip_status.is_(None), Payment.clip_status == "PAID"))
+        .distinct().all()
+    }
+
+    vigente = (SUBSCRIPTION_ACTIVA, SUBSCRIPTION_GRACIA)
+    de_paga = solo_gratis = solo_gratis_activos = ex_paga = 0
+    por_plan = {}
+    for tenant_id, status, estado, plan, precio, temporal in clinicas:
+        plan_de_paga = plan is not None and (precio or 0) > 0 and not temporal
+        if status == TENANT_STATUS_ACTIVE and estado in vigente and plan_de_paga:
+            de_paga += 1
+            por_plan[plan] = por_plan.get(plan, 0) + 1
+        elif tenant_id in pagaron:
+            ex_paga += 1
+        else:
+            solo_gratis += 1
+            if status == TENANT_STATUS_ACTIVE and estado in vigente:
+                solo_gratis_activos += 1
+
+    # Clínicas y usuarios activos en cada plan. Una clínica está "en" un plan
+    # solo si está activa y su suscripción está vigente; el resto cae en
+    # "sin plan vigente". Los add-ons (asientos) no son planes de clínica.
+    usuarios_por_tenant = dict(
+        db.session.query(User.tenant_id, func.count(User.id))
+        .filter(User.is_active.is_(True))
+        .group_by(User.tenant_id)
+        .all()
+    )
+    planes = (
+        Plan.query.filter(Plan.addon_tipo.is_(None)).all()
+    )
+    conteo = {p.nombre: {"clinicas": 0, "usuarios": 0} for p in planes}
+    sin_plan = {"clinicas": 0, "usuarios": 0}
+    for tenant_id, status, estado, plan, _precio, _temporal in clinicas:
+        n_usuarios = int(usuarios_por_tenant.get(tenant_id, 0))
+        destino = sin_plan
+        if status == TENANT_STATUS_ACTIVE and estado in vigente and plan in conteo:
+            destino = conteo[plan]
+        destino["clinicas"] += 1
+        destino["usuarios"] += n_usuarios
+
+    def _tipo(p):
+        if p.es_temporal:
+            return "prueba"
+        return "paga" if (p.precio_mensual or 0) > 0 else "gratis"
+
+    por_plan_todos = sorted(
+        (
+            {"plan": p.nombre, "precio": p.precio_mensual or 0, "tipo": _tipo(p),
+             **conteo[p.nombre]}
+            for p in planes
+            if p.activo or conteo[p.nombre]["clinicas"]
+        ),
+        key=lambda r: (-r["clinicas"], -r["precio"]),
+    )
+
+    total = len(clinicas)
+    alguna_vez = de_paga + ex_paga
+    return jsonify({
+        "total": total,
+        "de_paga": de_paga,
+        "solo_gratis": solo_gratis,
+        "solo_gratis_activos": solo_gratis_activos,
+        "ex_paga": ex_paga,
+        "alguna_vez_pagaron": alguna_vez,
+        "conversion_pct": round(alguna_vez * 100 / total, 1) if total else 0,
+        "de_paga_por_plan": [
+            {"plan": k, "count": v}
+            for k, v in sorted(por_plan.items(), key=lambda kv: kv[1], reverse=True)
+        ],
+        "por_plan": por_plan_todos,
+        "sin_plan_vigente": sin_plan,
+    })
 
 
 @superadmin_bp.route("/stats/uso", methods=["GET"])

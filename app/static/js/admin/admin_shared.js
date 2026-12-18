@@ -277,7 +277,7 @@
   // href → <a>; onClick → <button>; ninguno → <div> estático (comportamiento
   // original, usado por admin_tenant_detail.js). Si vienen ambos, gana href.
   function kpiCard({ label, value, icon = 'circle', hint = null, href = null, onClick = null,
-                     delta = null, deltaLabel = null }) {
+                     delta = null, deltaLabel = null, deltaFormat = null }) {
     let card;
     if (href) {
       card = document.createElement('a');
@@ -346,7 +346,8 @@
                  : 'text-cs-on-surface-var';
       d.className = `text-xs font-semibold ${tono}`;
       const flecha = delta > 0 ? '↑' : delta < 0 ? '↓' : '=';
-      d.textContent = `${flecha} ${Math.abs(delta)}${deltaLabel ? ` ${deltaLabel}` : ''}`;
+      const magnitud = deltaFormat ? deltaFormat(Math.abs(delta)) : Math.abs(delta);
+      d.textContent = `${flecha} ${magnitud}${deltaLabel ? ` ${deltaLabel}` : ''}`;
       card.appendChild(d);
     }
     return card;

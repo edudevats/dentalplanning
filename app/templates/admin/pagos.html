@@ -59,7 +59,10 @@
         <option value="">Todos</option>
         <option value="PAID">Pagado</option>
         <option value="PENDING">Pendiente</option>
+        <option value="OVERDUE">Vencido</option>
         <option value="FAILED">Fallido</option>
+        <option value="EXPIRED">Expirado</option>
+        <option value="CANCELLED">Cancelado</option>
       </select>
     </label>
     <div class="flex items-end">
@@ -91,10 +94,20 @@
   <p id="empty-state" class="hidden text-center text-sm text-cs-on-surface-var py-10">No hay pagos para los filtros seleccionados.</p>
 
   <!-- Footer total -->
-  <div class="rounded-lg bg-cs-primary-container/40 px-6 py-4 flex items-center justify-between">
-    <div>
-      <p class="text-[10px] font-semibold uppercase tracking-wide text-cs-on-primary-container">Total filtrado</p>
-      <p id="total-pagos" class="font-cs-display text-2xl font-bold text-cs-on-primary-container">$0.00</p>
+  <div class="rounded-lg bg-cs-primary-container/40 px-6 py-4 flex flex-wrap items-center justify-between gap-6">
+    <div class="flex flex-wrap items-end gap-8">
+      <div>
+        <p class="text-[10px] font-semibold uppercase tracking-wide text-cs-on-primary-container">Cobrado</p>
+        <p id="total-pagos" class="font-cs-display text-2xl font-bold text-cs-on-primary-container">$0.00</p>
+      </div>
+      <div>
+        <p class="text-[10px] font-semibold uppercase tracking-wide text-cs-on-primary-container">Pendiente en Clip</p>
+        <p id="total-pendiente" class="font-cs-display text-lg font-semibold text-cs-on-primary-container">$0.00</p>
+      </div>
+      <div>
+        <p class="text-[10px] font-semibold uppercase tracking-wide text-cs-on-primary-container">Fallido / cancelado</p>
+        <p id="total-fallido" class="font-cs-display text-lg font-semibold text-cs-on-primary-container">$0.00</p>
+      </div>
     </div>
     <span id="conteo-pagos" class="text-sm font-medium text-cs-on-primary-container">0 pagos</span>
   </div>
